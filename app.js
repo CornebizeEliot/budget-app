@@ -1,4 +1,4 @@
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad } from './calc.js';
 
@@ -16,7 +16,7 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [] };
+const S = { fx: null, user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [] };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -114,6 +114,7 @@ function viewHome() {
        <div class="sub">sur ${eur(c.dayAllow)} prévus · dépensé ${eur(c.spentToday)}</div>`;
   return `${monthNav()}
   <div class="card hero">${hero}</div>
+  ${S.fx ? `<p class="note" style="text-align:center;margin:-4px 0 12px">1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ¥ · taux du ${dayLabel(S.fx.date)}</p>` : ''}
   ${past ? '' : `<div class="grid">
     <div class="card"><div class="sub">Cette semaine</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div><div class="sub">sur ${eur(c.weekAllow)}</div></div>
     <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.daysLeft} j restants</div></div>
@@ -219,6 +220,15 @@ function pickAddType() {
 
 // Formulaire de dépense : la référence (à quoi ça a servi) est obligatoire.
 const rateCache = {};
+// Taux du jour affiché en « 1 € = X ¥ », rafraîchi à chaque lancement / retour dans l'app.
+async function loadFx() {
+  try {
+    const j = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=JPY,USD,CHF').then(r => r.json());
+    S.fx = { date: j.date, ...j.rates };
+    if (S.user && S.tab === 'home' && !document.getElementById('sheet')) render();
+  } catch { /* hors-ligne : on garde le dernier taux connu */ }
+}
+const SYM = { JPY: '¥', USD: '$', CHF: 'CHF' };
 // Taux de change vers l'euro (BCE via frankfurter), au jour du ticket.
 async function rateToEur(cur, date) {
   if (cur === 'EUR') return 1;
@@ -249,7 +259,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     if (!box) return;
     if (cur === 'EUR' || !(a > 0)) return (box.textContent = '');
     const rate = await rateToEur(cur, val('f-date') || ymd(new Date()));
-    box.textContent = rate ? `≈ ${eur(a * rate)} (1 ${cur} = ${rate.toFixed(5)} €)` : 'Taux indisponible';
+    box.textContent = rate ? `≈ ${eur(a * rate)} · 1 € = ${(1 / rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}` : 'Taux indisponible';
   };
   ['f-amount', 'f-cur', 'f-date'].forEach(id => document.getElementById(id).addEventListener('input', updConv));
   updConv();
@@ -370,11 +380,11 @@ document.getElementById('pick').addEventListener('change', ev => {
 
 /* ---------- Démarrage ---------- */
 sb.auth.onAuthStateChange(async (_ev, session) => {
-  const was = S.user?.id; S.user = session?.user ?? null;
-  if (S.user?.id === was) return;
-  if (S.user) { S.month = thisMonth(); await load(); }
+  const was = S.user?.id, first = !S.ready; S.ready = true; S.user = session?.user ?? null;
+  if (!first && S.user?.id === was) return;
+  if (S.user) { S.month = thisMonth(); loadFx(); await load(); }
   render();
 });
 // Au retour dans l'app (ex : changement de jour), on recalcule.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) refresh(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
