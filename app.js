@@ -251,7 +251,7 @@ async function loadFx() {
   try {
     const j = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=JPY,USD,CHF').then(r => r.json());
     S.fx = { date: j.date, ...j.rates };
-    if (S.user && S.tab === 'home' && !document.getElementById('sheet')) render();
+    if (S.user && S.loaded && S.tab === 'home' && !document.getElementById('sheet')) render();
   } catch { /* hors-ligne : on garde le dernier taux connu */ }
 }
 const SYM = { JPY: '¥', USD: '$', CHF: 'CHF' };
@@ -405,11 +405,15 @@ document.getElementById('pick').addEventListener('change', ev => {
 });
 
 /* ---------- Démarrage ---------- */
-sb.auth.onAuthStateChange(async (_ev, session) => {
+// Important : ne jamais appeler la base (await) directement dans ce callback, sinon supabase-js se bloque.
+sb.auth.onAuthStateChange((_ev, session) => {
   const was = S.user?.id, first = !S.ready; S.ready = true; S.user = session?.user ?? null;
   if (!first && S.user?.id === was) return;
-  if (S.user) { S.month = thisMonth(); loadFx(); await load(); }
-  render();
+  setTimeout(async () => {
+    S.loaded = false;
+    if (S.user) { S.month = thisMonth(); loadFx(); await load(); S.loaded = true; }
+    render();
+  }, 0);
 });
 // Au retour dans l'app (ex : changement de jour), on recalcule.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
