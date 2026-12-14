@@ -194,7 +194,7 @@ function loadImage(file) {
 }
 
 // Réduit la photo (max 1600 px) en JPEG. Repli sur <img> si createImageBitmap échoue (HEIC, iOS).
-async function receiptToJpeg(file, max = 1600) {
+async function receiptToJpeg(file, max = 1280) {
   let src;
   try { src = await withTimeout(createImageBitmap(file), 8000, 'bitmap'); }
   catch { src = await withTimeout(loadImage(file), 8000, 'image'); }
@@ -202,7 +202,7 @@ async function receiptToJpeg(file, max = 1600) {
   const k = Math.min(1, max / Math.max(w, h));
   const cv = document.createElement('canvas'); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
   cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
-  const blob = await withTimeout(new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8)), 8000, 'jpeg');
+  const blob = await withTimeout(new Promise(r => cv.toBlob(r, 'image/jpeg', 0.7)), 8000, 'jpeg');
   if (!blob) throw new Error('jpeg');
   return blob;
 }
@@ -215,19 +215,34 @@ async function uploadReceipt(blob) {
   return path;
 }
 
-async function scan(blob) {
+// Jeton de l'utilisateur : getSession() avec délai max, sinon lecture directe du stockage local.
+async function accessToken() {
   try {
-    const { data: { session } } = await sb.auth.getSession();
-    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 30000);
+    const r = await withTimeout(sb.auth.getSession(), 4000, 'session');
+    if (r.data.session) return r.data.session.access_token;
+  } catch { /* repli ci-dessous */ }
+  try { return JSON.parse(localStorage.getItem(`sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`)).access_token; }
+  catch { return null; }
+}
+
+async function scan(blob) {
+  const t0 = Date.now(); let step = 'jeton';
+  try {
+    const token = await accessToken();
+    if (!token) return { error: 'session introuvable, reconnecte-toi' };
+    step = 'encodage';
+    const image = await withTimeout(blobB64(blob), 10000, 'encodage');
+    step = `envoi ${Math.round(image.length / 1024)} Ko`;
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 40000);
     const r = await fetch(`${SUPABASE_URL}/functions/v1/scan-receipt`, {
       method: 'POST', signal: ctl.signal,
-      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` },
-      body: JSON.stringify({ image: await blobB64(blob), mediaType: 'image/jpeg' }),
+      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY, Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ image, mediaType: 'image/jpeg' }),
     });
     clearTimeout(t);
     const data = await r.json();
     return r.ok && !data.error ? data : { error: data.error || ('HTTP ' + r.status) };
-  } catch (e) { return { error: e.name === 'AbortError' ? 'délai dépassé' : e.message }; }
+  } catch (e) { return { error: `${e.name === 'AbortError' ? 'délai dépassé' : e.message} — étape : ${step}, ${Math.round((Date.now() - t0) / 1000)} s` }; }
 }
 
 function pickAddType() {
