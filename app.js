@@ -2,10 +2,15 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad } from './calc.js';
 
-const VERSION = 'v5';
+const VERSION = 'v6';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
-const eur = n => (Number(n) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const eurX = n => (Number(n) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const yenX = n => `${Math.round(Number(n) || 0).toLocaleString('fr-FR')} ¥`;
+// Devise d'affichage choisie (€ ou ¥), mémorisée sur le téléphone. Les montants restent stockés en euros.
+const curMode = () => (localStorage.getItem('cur') === 'JPY' && S.fx?.JPY ? 'JPY' : 'EUR');
+const eur = n => (curMode() === 'JPY' ? yenX(n * S.fx.JPY) : eurX(n));
+const other = n => (S.fx?.JPY ? (curMode() === 'JPY' ? eurX(n) : yenX(n * S.fx.JPY)) : '');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const monthName = k => { const d = parse(k); return `${MOIS[d.getMonth()]} ${d.getFullYear()}`; };
@@ -93,14 +98,15 @@ const cls = n => (n < 0 ? 'bad' : 'ok');
 function monthNav() {
   const cur = S.month === thisMonth();
   return `<div class="months"><button data-act="prev">‹</button><b>${monthName(S.month)}</b>
-  <button data-act="next" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button></div>`;
+  <button data-act="next" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button>
+  <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>`;
 }
 
 function expenseRows(list, withDel = true) {
   if (!list.length) return '<p class="note">Aucune dépense pour le moment.</p>';
   return list.map(e => `<div class="row" data-exp="${e.id}">
-    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
-    <div class="a">−${eur(e.amount)}</div>
+    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
+    <div class="a">−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}">Ticket</button>` : ''}
     ${withDel ? `<button class="del" data-delexp="${e.id}">✕</button>` : ''}</div>`).join('');
 }
@@ -110,8 +116,9 @@ function viewHome() {
   const past = !c.current;
   const pct = c.budget > 0 ? Math.min(100, Math.max(0, (c.spent / c.budget) * 100)) : 100;
   const hero = past
-    ? `<div class="sub">Reste sur le mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div>`
+    ? `<div class="sub">Reste sur le mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div>${S.fx ? `<div class="sub">≈ ${other(c.remaining)}</div>` : ''}`
     : `<div class="sub">Reste aujourd'hui</div><div class="big ${cls(c.todayLeft)}">${eur(c.todayLeft)}</div>
+       ${S.fx ? `<div class="sub">≈ ${other(c.todayLeft)}</div>` : ''}
        <div class="sub">sur ${eur(c.dayAllow)} prévus · dépensé ${eur(c.spentToday)}</div>`;
   return `${monthNav()}
   <div class="card hero">${hero}</div>
@@ -302,7 +309,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     if (!box) return;
     if (cur === 'EUR' || !(a > 0)) return (box.textContent = '');
     const rate = await rateToEur(cur, val('f-date') || ymd(new Date()));
-    box.textContent = rate ? `≈ ${eur(a * rate)} · 1 € = ${(1 / rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}` : 'Taux indisponible';
+    box.textContent = rate ? `≈ ${eurX(a * rate)} · 1 € = ${(1 / rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}` : 'Taux indisponible';
   };
   ['f-amount', 'f-cur', 'f-date'].forEach(id => document.getElementById(id).addEventListener('input', updConv));
   updConv();
@@ -399,6 +406,7 @@ document.addEventListener('click', async e => {
   const d = t.dataset;
   if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); return render(); }
   if (d.act === 'add') return pickAddType();
+  if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'JPY' : 'EUR'); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
   if (d.act === 'prev' || d.act === 'next') { S.month = shiftMonth(S.month, d.act === 'prev' ? -1 : 1); return refresh(); }
   if (d.act === 'addfixed') return lineForm('fixed_expenses');
