@@ -1,0 +1,380 @@
+import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { compute, ymd, monthKey, parse, pad } from './calc.js';
+
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
+const $app = document.getElementById('app');
+const eur = n => (Number(n) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const monthName = k => { const d = parse(k); return `${MOIS[d.getMonth()]} ${d.getFullYear()}`; };
+const shiftMonth = (k, n) => { const d = parse(k); return monthKey(new Date(d.getFullYear(), d.getMonth() + n, 1)); };
+const dayLabel = s => parse(s).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+
+function toast(msg) {
+  const t = document.getElementById('toast'); t.textContent = msg; t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 2600);
+}
+
+const S = { user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [] };
+const thisMonth = () => monthKey(new Date());
+
+/* ---------- Données ---------- */
+// Nouveau mois : on recopie revenus + charges du dernier mois connu (ou le modèle de départ la toute 1re fois).
+const SEED_INCOME = [['Maman', 300], ['Papa', 280], ['BCS', 145]];
+const SEED_FIXED = [['SFR', 25], ['Sport', 43], ['Téléphone', 31], ['Charges', 11.5], ['Électricité', 43], ['Gaz', 8.5], ['Eau', 4.7]];
+
+async function ensureMonth(month) {
+  const [{ data: i }, { data: f }] = await Promise.all([
+    sb.from('income').select('id').eq('month', month).limit(1),
+    sb.from('fixed_expenses').select('id').eq('month', month).limit(1),
+  ]);
+  if (i?.length || f?.length) return;
+  const { data: prev } = await sb.from('income').select('month').lt('month', month).order('month', { ascending: false }).limit(1);
+  if (prev?.length) {
+    const pm = prev[0].month;
+    const [{ data: pi }, { data: pf }] = await Promise.all([
+      sb.from('income').select('label,amount').eq('month', pm),
+      sb.from('fixed_expenses').select('label,amount').eq('month', pm),
+    ]);
+    if (pi?.length) await sb.from('income').insert(pi.map(r => ({ ...r, month })));
+    if (pf?.length) await sb.from('fixed_expenses').insert(pf.map(r => ({ ...r, month })));
+  } else {
+    await sb.from('income').insert(SEED_INCOME.map(([label, amount]) => ({ label, amount, month })));
+    await sb.from('fixed_expenses').insert(SEED_FIXED.map(([label, amount]) => ({ label, amount, month })));
+  }
+}
+
+async function load() {
+  const m = S.month, next = shiftMonth(m, 1);
+  if (m === thisMonth()) await ensureMonth(m);
+  const [i, f, e] = await Promise.all([
+    sb.from('income').select('*').eq('month', m).order('created_at'),
+    sb.from('fixed_expenses').select('*').eq('month', m).order('created_at'),
+    sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
+  ]);
+  const err = i.error || f.error || e.error;
+  if (err) return toast('Erreur de chargement : ' + err.message);
+  S.income = i.data; S.fixed = f.data; S.expenses = e.data;
+}
+
+async function loadRecap() {
+  const [i, f, e] = await Promise.all([
+    sb.from('income').select('month,amount'), sb.from('fixed_expenses').select('month,amount'),
+    sb.from('expenses').select('spent_on,amount'),
+  ]);
+  const by = {};
+  const get = k => (by[k] ??= { month: k, income: 0, fixed: 0, spent: 0, n: 0 });
+  (i.data || []).forEach(r => get(r.month).income += +r.amount);
+  (f.data || []).forEach(r => get(r.month).fixed += +r.amount);
+  (e.data || []).forEach(r => { const x = get(r.spent_on.slice(0, 7) + '-01'); x.spent += +r.amount; x.n++; });
+  S.recap = Object.values(by).sort((a, b) => b.month.localeCompare(a.month));
+}
+
+const calc = () => compute(S.month, ymd(new Date()), S.income, S.fixed, S.expenses);
+
+/* ---------- Rendu ---------- */
+function render() {
+  if (!S.user) return renderLogin();
+  const body = { home: viewHome, fixed: viewFixed, recap: viewRecap }[S.tab]();
+  $app.innerHTML = body + `
+  <nav>
+    <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}"><span>🏠</span>Aujourd'hui</button>
+    <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}"><span>🧾</span>Charges</button>
+    <button class="plus" data-act="add" aria-label="Ajouter">+</button>
+    <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}"><span>📊</span>Récap</button>
+    <button data-act="logout"><span>⎋</span>Sortir</button>
+  </nav>`;
+}
+
+const cls = n => (n < 0 ? 'bad' : 'ok');
+
+function monthNav() {
+  const cur = S.month === thisMonth();
+  return `<div class="months"><button data-act="prev">‹</button><b>${monthName(S.month)}</b>
+  <button data-act="next" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button></div>`;
+}
+
+function expenseRows(list, withDel = true) {
+  if (!list.length) return '<p class="note">Aucune dépense pour le moment.</p>';
+  return list.map(e => `<div class="row" data-exp="${e.id}">
+    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
+    <div class="a">−${eur(e.amount)}</div>
+    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}">Ticket</button>` : ''}
+    ${withDel ? `<button class="del" data-delexp="${e.id}">✕</button>` : ''}</div>`).join('');
+}
+
+function viewHome() {
+  const c = calc();
+  const past = !c.current;
+  const pct = c.budget > 0 ? Math.min(100, Math.max(0, (c.spent / c.budget) * 100)) : 100;
+  const hero = past
+    ? `<div class="sub">Reste sur le mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div>`
+    : `<div class="sub">Reste aujourd'hui</div><div class="big ${cls(c.todayLeft)}">${eur(c.todayLeft)}</div>
+       <div class="sub">sur ${eur(c.dayAllow)} prévus · dépensé ${eur(c.spentToday)}</div>`;
+  return `${monthNav()}
+  <div class="card hero">${hero}</div>
+  ${past ? '' : `<div class="grid">
+    <div class="card"><div class="sub">Cette semaine</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div><div class="sub">sur ${eur(c.weekAllow)}</div></div>
+    <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.daysLeft} j restants</div></div>
+  </div>`}
+  <div class="card" style="margin-top:12px">
+    <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(c.totalIncome)}</div></div>
+    <div class="row"><div class="t"><small>Charges fixes</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
+    <div class="row"><div class="t"><small>Budget du mois</small></div><div class="a">${eur(c.budget)}</div></div>
+    <div class="row"><div class="t"><small>Dépensé</small></div><div class="a">−${eur(c.spent)}</div></div>
+    <div class="bar"><i style="width:${pct}%;background:${c.remaining < 0 ? 'var(--bad)' : 'var(--acc)'}"></i></div>
+  </div>
+  <h2>Dépenses du mois</h2><div class="card">${expenseRows(S.expenses)}</div>`;
+}
+
+function viewFixed() {
+  const c = calc();
+  const rows = (list, tbl, fx) => list.map(r => `<div class="row">
+    <div class="t"><b>${esc(r.label)}</b></div><div class="a">${eur(r.amount)}</div>
+    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}">Facture</button>` : ''}
+    <button class="lnk" data-edit="${tbl}:${r.id}">Modifier</button>
+    <button class="del" data-del="${tbl}:${r.id}">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
+  return `${monthNav()}<h1>Charges fixes</h1>
+  <div class="card"><div class="sub note">Le budget jour/semaine se recalcule à chaque modification.</div>
+  <div class="hero"><div class="big">${eur(c.budget)}</div><div class="sub">budget variable du mois</div></div></div>
+  <h2>Charges · ${eur(c.totalFixed)}</h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
+    <div class="btns" style="margin-top:10px"><button data-act="addfixed">+ Facture / charge</button></div></div>
+  <h2>Revenus · ${eur(c.totalIncome)}</h2><div class="card">${rows(S.income, 'income')}
+    <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>`;
+}
+
+function viewRecap() {
+  if (!S.recap.length) return '<h1>Récapitulatif</h1><p class="note">Pas encore de données.</p>';
+  return `<h1>Récapitulatif</h1>` + S.recap.map(r => {
+    const budget = r.income - r.fixed, left = budget - r.spent;
+    return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer">
+      <div class="row" style="padding-top:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${r.n} dépense${r.n > 1 ? 's' : ''}</small></div>
+      <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div>
+      <div class="note">Budget ${eur(budget)} · dépensé ${eur(r.spent)} · charges ${eur(r.fixed)}</div></div>`;
+  }).join('') + '<p class="note">Touche un mois pour voir le détail.</p>';
+}
+
+function renderLogin(msg = '') {
+  $app.innerHTML = `<div class="login"><h1>💶 Budget</h1>
+  <label>Email</label><input id="em" type="email" autocomplete="email">
+  <label>Mot de passe (8 caractères min.)</label><input id="pw" type="password" autocomplete="current-password">
+  <p class="err" id="err">${esc(msg)}</p>
+  <div class="btns"><button id="li">Connexion</button><button class="sec" id="su">Créer le compte</button></div></div>`;
+  const go = async signup => {
+    const email = document.getElementById('em').value.trim(), password = document.getElementById('pw').value;
+    const { data, error } = signup ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
+    if (error) return (document.getElementById('err').textContent = error.message);
+    if (signup && !data.session) return (document.getElementById('err').textContent = 'Compte créé : confirme ton email puis connecte-toi.');
+  };
+  document.getElementById('li').onclick = () => go(false);
+  document.getElementById('su').onclick = () => go(true);
+}
+
+/* ---------- Feuille de saisie ---------- */
+function sheet(html) {
+  closeSheet();
+  const el = document.createElement('div'); el.className = 'sheet'; el.id = 'sheet';
+  el.innerHTML = `<div>${html}</div>`;
+  el.addEventListener('click', e => { if (e.target === el) closeSheet(); });
+  document.body.appendChild(el); return el;
+}
+const closeSheet = () => document.getElementById('sheet')?.remove();
+
+async function receiptToJpeg(file, max = 1600) {
+  const bmp = await createImageBitmap(file);
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+  return new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8));
+}
+const blobB64 = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(b); });
+
+async function uploadReceipt(blob) {
+  const path = `${S.user.id}/${Date.now()}.jpg`;
+  const { error } = await sb.storage.from('receipts').upload(path, blob, { contentType: 'image/jpeg' });
+  if (error) { toast('Photo non enregistrée : ' + error.message); return null; }
+  return path;
+}
+
+async function scan(blob) {
+  const { data, error } = await sb.functions.invoke('scan-receipt', { body: { image: await blobB64(blob), mediaType: 'image/jpeg' } });
+  if (error || !data || data.error) return null;
+  return data;
+}
+
+function pickAddType() {
+  const el = sheet(`<h3>Ajouter une dépense</h3>
+    <div class="btns" style="flex-direction:column">
+      <button data-a="cam">📷 Photographier un ticket</button>
+      <button class="sec" data-a="pick">🖼 Choisir une photo</button>
+      <button class="sec" data-a="manual">✍️ Saisie manuelle</button></div>`);
+  el.onclick = e => {
+    if (e.target === el) return closeSheet();
+    const a = e.target.dataset.a; if (!a) return;
+    if (a === 'manual') return expenseForm({});
+    document.getElementById(a === 'cam' ? 'cam' : 'pick').click();
+  };
+}
+
+// Formulaire de dépense : la référence (à quoi ça a servi) est obligatoire.
+const rateCache = {};
+// Taux de change vers l'euro (BCE via frankfurter), au jour du ticket.
+async function rateToEur(cur, date) {
+  if (cur === 'EUR') return 1;
+  const k = cur + date;
+  if (rateCache[k]) return rateCache[k];
+  try {
+    const r = await fetch(`https://api.frankfurter.dev/v1/${date}?base=${cur}&symbols=EUR`);
+    const j = await r.json();
+    return (rateCache[k] = j.rates.EUR);
+  } catch { return null; }
+}
+
+function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', date = ymd(new Date()), blob = null, source = 'manual', note = '' }) {
+  const el = sheet(`<h3>${source === 'ticket' ? 'Vérifie le ticket' : 'Dépense manuelle'}</h3>
+    ${note ? `<p class="note">${esc(note)}</p>` : ''}
+    <label>Montant</label>
+    <div style="display:flex;gap:8px"><input id="f-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(amount)}">
+    <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+    <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
+    <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, essence, resto avec Léa" value="${esc(label)}">
+    <label>Magasin (facultatif)</label><input id="f-store" value="${esc(store)}">
+    <label>Date</label><input id="f-date" type="date" value="${esc(date)}">
+    <p class="err" id="f-err"></p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  const val = id => document.getElementById(id).value;
+  const updConv = async () => {
+    const cur = val('f-cur'), a = parseFloat(val('f-amount').replace(',', '.')), box = document.getElementById('f-conv');
+    if (!box) return;
+    if (cur === 'EUR' || !(a > 0)) return (box.textContent = '');
+    const rate = await rateToEur(cur, val('f-date') || ymd(new Date()));
+    box.textContent = rate ? `≈ ${eur(a * rate)} (1 ${cur} = ${rate.toFixed(5)} €)` : 'Taux indisponible';
+  };
+  ['f-amount', 'f-cur', 'f-date'].forEach(id => document.getElementById(id).addEventListener('input', updConv));
+  updConv();
+  el.onclick = async e => {
+    if (e.target === el || e.target.dataset.a === 'cancel') return closeSheet();
+    if (e.target.dataset.a !== 'save') return;
+    const orig = parseFloat(val('f-amount').replace(',', '.'));
+    const cur = val('f-cur');
+    const lbl = val('f-label').trim();
+    const err = document.getElementById('f-err');
+    if (!(orig > 0)) return (err.textContent = 'Indique un montant.');
+    if (!lbl) return (err.textContent = 'La référence est obligatoire.');
+    e.target.disabled = true;
+    const spent_on = val('f-date') || ymd(new Date());
+    const rate = await rateToEur(cur, spent_on);
+    if (!rate) { e.target.disabled = false; return (err.textContent = 'Taux de change indisponible, réessaie ou saisis en €.'); }
+    const amt = Math.round(orig * rate * 100) / 100;
+    if (!(amt > 0)) { e.target.disabled = false; return (err.textContent = 'Montant trop petit.'); }
+    const receipt_path = blob ? await uploadReceipt(blob) : null;
+    const { error } = await sb.from('expenses').insert({
+      amount: amt, label: lbl, store: val('f-store').trim() || null, spent_on, source, receipt_path,
+      original_amount: cur === 'EUR' ? null : orig, original_currency: cur === 'EUR' ? null : cur,
+    });
+    if (error) { e.target.disabled = false; return (err.textContent = error.message); }
+    closeSheet(); toast('Dépense ajoutée'); await refresh();
+  };
+}
+
+async function handlePhoto(file) {
+  if (!file) return;
+  const el = sheet('<h3>Lecture du ticket…</h3><p class="note">Quelques secondes.</p>');
+  try {
+    const blob = await receiptToJpeg(file);
+    const r = await scan(blob);
+    closeSheet();
+    if (r && r.total) {
+      expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
+    } else {
+      expenseForm({ blob, source: 'ticket', note: 'Lecture automatique impossible : saisis le montant à la main.' });
+    }
+  } catch (e) { closeSheet(); toast('Photo illisible'); }
+}
+
+// Charges fixes / revenus
+function lineForm(tbl, row = {}) {
+  const isFixed = tbl === 'fixed_expenses';
+  const el = sheet(`<h3>${row.id ? 'Modifier' : isFixed ? 'Nouvelle charge / facture' : 'Nouveau revenu'}</h3>
+    <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
+    <label>Montant (€)</label><input id="l-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(row.amount ?? '')}">
+    ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
+    <p class="err" id="l-err"></p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  let blob = null;
+  const input = document.getElementById('pick');
+  const onFile = async () => {
+    const f = input.files[0]; input.value = ''; input.onchange = null; if (!f) return;
+    document.getElementById('l-ph').textContent = 'Lecture…';
+    blob = await receiptToJpeg(f);
+    const r = await scan(blob);
+    document.getElementById('l-ph').textContent = r?.total ? 'Facture lue, vérifie le montant.' : 'Photo jointe, saisis le montant.';
+    if (r?.total) {
+      const rate = await rateToEur(r.currency || 'EUR', r.date || ymd(new Date()));
+      document.getElementById('l-amount').value = rate ? Math.round(r.total * rate * 100) / 100 : r.total;
+    }
+    if (r && !document.getElementById('l-label').value) document.getElementById('l-label').value = r.store || r.label || '';
+  };
+  el.onclick = async e => {
+    const a = e.target.dataset.a;
+    if (e.target === el || a === 'cancel') { input.onchange = null; return closeSheet(); }
+    if (a === 'photo') { input.onchange = onFile; return input.click(); }
+    if (a !== 'save') return;
+    input.onchange = null;
+    const label = document.getElementById('l-label').value.trim();
+    const amount = parseFloat(document.getElementById('l-amount').value.replace(',', '.'));
+    if (!label || !(amount >= 0)) return (document.getElementById('l-err').textContent = 'Nom et montant requis.');
+    e.target.disabled = true;
+    let res;
+    if (row.id) res = await sb.from(tbl).update({ label, amount }).eq('id', row.id);
+    else {
+      const rec = { label, amount, month: S.month };
+      if (isFixed && blob) rec.receipt_path = await uploadReceipt(blob);
+      res = await sb.from(tbl).insert(rec);
+    }
+    if (res.error) { e.target.disabled = false; return (document.getElementById('l-err').textContent = res.error.message); }
+    closeSheet(); await refresh();
+  };
+}
+
+/* ---------- Actions ---------- */
+async function refresh() { await load(); if (S.tab === 'recap') await loadRecap(); render(); }
+
+document.addEventListener('click', async e => {
+  const t = e.target.closest('button,[data-openmonth]'); if (!t || !S.user) return;
+  const d = t.dataset;
+  if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); return render(); }
+  if (d.act === 'add') return pickAddType();
+  if (d.act === 'logout') return sb.auth.signOut();
+  if (d.act === 'prev' || d.act === 'next') { S.month = shiftMonth(S.month, d.act === 'prev' ? -1 : 1); return refresh(); }
+  if (d.act === 'addfixed') return lineForm('fixed_expenses');
+  if (d.act === 'addincome') return lineForm('income');
+  if (d.openmonth) { S.month = d.openmonth; S.tab = 'home'; return refresh(); }
+  if (d.delexp && confirm('Supprimer cette dépense ?')) { await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
+  if (d.del) { const [tbl, id] = d.del.split(':'); if (confirm('Supprimer cette ligne ?')) { await sb.from(tbl).delete().eq('id', id); return refresh(); } return; }
+  if (d.edit) { const [tbl, id] = d.edit.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return lineForm(tbl, row); }
+  if (d.receipt) {
+    const { data, error } = await sb.storage.from('receipts').createSignedUrl(d.receipt, 120);
+    if (error) return toast('Photo introuvable');
+    const el = sheet(`<img src="${data.signedUrl}" style="width:100%;border-radius:12px"><div class="btns" style="margin-top:12px"><button class="sec" data-a="x">Fermer</button></div>`);
+    el.onclick = ev => { if (ev.target === el || ev.target.dataset.a) closeSheet(); };
+  }
+});
+
+document.getElementById('cam').onchange = ev => { const f = ev.target.files[0]; ev.target.value = ''; closeSheet(); handlePhoto(f); };
+document.getElementById('pick').addEventListener('change', ev => {
+  if (ev.target.onchange) return; // utilisé par le formulaire de facture
+  const f = ev.target.files[0]; ev.target.value = ''; closeSheet(); handlePhoto(f);
+});
+
+/* ---------- Démarrage ---------- */
+sb.auth.onAuthStateChange(async (_ev, session) => {
+  const was = S.user?.id; S.user = session?.user ?? null;
+  if (S.user?.id === was) return;
+  if (S.user) { S.month = thisMonth(); await load(); }
+  render();
+});
+// Au retour dans l'app (ex : changement de jour), on recalcule.
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) refresh(); });
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
