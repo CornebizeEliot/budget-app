@@ -182,12 +182,29 @@ function sheet(html) {
 }
 const closeSheet = () => document.getElementById('sheet')?.remove();
 
+const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
+
+function loadImage(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => { URL.revokeObjectURL(url); res(img); };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('image illisible')); };
+    img.src = url;
+  });
+}
+
+// Réduit la photo (max 1600 px) en JPEG. Repli sur <img> si createImageBitmap échoue (HEIC, iOS).
 async function receiptToJpeg(file, max = 1600) {
-  const bmp = await createImageBitmap(file);
-  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
-  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
-  cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
-  return new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8));
+  let src;
+  try { src = await withTimeout(createImageBitmap(file), 8000, 'bitmap'); }
+  catch { src = await withTimeout(loadImage(file), 8000, 'image'); }
+  const w = src.width || src.naturalWidth, h = src.height || src.naturalHeight;
+  const k = Math.min(1, max / Math.max(w, h));
+  const cv = document.createElement('canvas'); cv.width = Math.round(w * k); cv.height = Math.round(h * k);
+  cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+  const blob = await withTimeout(new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8)), 8000, 'jpeg');
+  if (!blob) throw new Error('jpeg');
+  return blob;
 }
 const blobB64 = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(b); });
 
@@ -199,9 +216,18 @@ async function uploadReceipt(blob) {
 }
 
 async function scan(blob) {
-  const { data, error } = await sb.functions.invoke('scan-receipt', { body: { image: await blobB64(blob), mediaType: 'image/jpeg' } });
-  if (error || !data || data.error) return null;
-  return data;
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 30000);
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/scan-receipt`, {
+      method: 'POST', signal: ctl.signal,
+      headers: { 'Content-Type': 'application/json', apikey: SUPABASE_KEY, Authorization: `Bearer ${session.access_token}` },
+      body: JSON.stringify({ image: await blobB64(blob), mediaType: 'image/jpeg' }),
+    });
+    clearTimeout(t);
+    const data = await r.json();
+    return r.ok && !data.error ? data : { error: data.error || ('HTTP ' + r.status) };
+  } catch (e) { return { error: e.name === 'AbortError' ? 'délai dépassé' : e.message }; }
 }
 
 function pickAddType() {
@@ -298,9 +324,9 @@ async function handlePhoto(file) {
     if (r && r.total) {
       expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
     } else {
-      expenseForm({ blob, source: 'ticket', note: 'Lecture automatique impossible : saisis le montant à la main.' });
+      expenseForm({ blob, source: 'ticket', note: `Lecture automatique impossible (${r?.error || 'ticket illisible'}) : saisis le montant à la main.` });
     }
-  } catch (e) { closeSheet(); toast('Photo illisible'); }
+  } catch (e) { closeSheet(); expenseForm({ source: 'manual', note: `Photo non lue (${e.message}) : saisis la dépense à la main.` }); }
 }
 
 // Charges fixes / revenus
