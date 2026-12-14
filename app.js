@@ -2,6 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad } from './calc.js';
 
+const VERSION = 'v5';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eur = n => (Number(n) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
@@ -126,7 +127,8 @@ function viewHome() {
     <div class="row"><div class="t"><small>Dépensé</small></div><div class="a">−${eur(c.spent)}</div></div>
     <div class="bar"><i style="width:${pct}%;background:${c.remaining < 0 ? 'var(--bad)' : 'var(--acc)'}"></i></div>
   </div>
-  <h2>Dépenses du mois</h2><div class="card">${expenseRows(S.expenses)}</div>`;
+  <h2>Dépenses du mois</h2><div class="card">${expenseRows(S.expenses)}</div>
+  <p class="note" style="text-align:center">${VERSION}</p>`;
 }
 
 function viewFixed() {
@@ -432,4 +434,9 @@ sb.auth.onAuthStateChange((_ev, session) => {
 });
 // Au retour dans l'app (ex : changement de jour), on recalcule.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+// Mise à jour automatique : on vérifie à chaque lancement et on recharge dès qu'une nouvelle version prend la main.
+if ('serviceWorker' in navigator) {
+  const had = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) location.reload(); });
+}
