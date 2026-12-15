@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v16';
+const VERSION = 'v17';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -736,8 +736,26 @@ $app.addEventListener('touchend', e => {
 // Au retour dans l'app (ex : changement de jour), on recalcule.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
 // Mise à jour automatique : on vérifie à chaque lancement et on recharge dès qu'une nouvelle version prend la main.
+// Mise à jour : écran « Mise à jour » avec barre de progression, puis rechargement automatique (une seule fois).
 if ('serviceWorker' in navigator) {
-  const had = !!navigator.serviceWorker.controller;
-  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) location.reload(); });
+  const had = !!navigator.serviceWorker.controller;      // false = toute première installation : rien à afficher
+  let overlay = null, reloading = false;
+  const showUpdate = () => {
+    if (overlay || !had) return;
+    overlay = document.createElement('div'); overlay.id = 'upd';
+    overlay.innerHTML = '<div class="updbox"><b>Mise à jour…</b><div class="bar"><i id="updbar" style="width:6%"></i></div><small>Ne ferme pas l\'app</small></div>';
+    document.body.appendChild(overlay);
+    setTimeout(() => { if (!reloading) { overlay?.remove(); overlay = null; } }, 25000);   // sécurité si le réseau coupe
+  };
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (e.data?.type !== 'progress') return;
+    showUpdate();
+    const b = document.getElementById('updbar'); if (b) b.style.width = Math.max(6, Math.round(100 * e.data.done / e.data.total)) + '%';
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloading) { reloading = true; const b = document.getElementById('updbar'); if (b) b.style.width = '100%'; setTimeout(() => location.reload(), 150); } });
+  navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => {
+    r.addEventListener('updatefound', showUpdate);
+    r.update().catch(() => {});
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) r.update().catch(() => {}); });
+  }).catch(() => {});
 }

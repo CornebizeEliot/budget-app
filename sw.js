@@ -1,6 +1,15 @@
-const C = 'budget-v16';
+const C = 'budget-v17';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'calc.js', 'vendor/supabase.js', 'style.css', 'manifest.webmanifest', 'icon-192.png'];
-self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))); self.skipWaiting(); });
+self.addEventListener('install', e => {
+  e.waitUntil((async () => {
+    const c = await caches.open(C);
+    const say = async done => { for (const cl of await self.clients.matchAll({ includeUncontrolled: true })) cl.postMessage({ type: 'progress', done, total: SHELL.length }); };
+    await say(0);
+    let done = 0;
+    await Promise.all(SHELL.map(async u => { await c.add(new Request(u, { cache: 'reload' })); await say(++done); }));
+  })());
+  self.skipWaiting();
+});
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== C).map(k => caches.delete(k)))));
   self.clients.claim();

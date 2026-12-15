@@ -38,3 +38,10 @@ nav .plus{background:var(--acc);color:#fff;width:56px;height:56px;border-radius:
 
 nav .ico{display:block}nav button.on .ico{stroke-width:2.2}
 nav .plus{display:flex;align-items:center;justify-content:center}
+
+#upd{position:fixed;inset:0;z-index:99;background:rgba(246,247,249,.96);display:flex;align-items:center;justify-content:center}
+.updbox{width:min(260px,70vw);text-align:center}
+.updbox b{display:block;margin-bottom:14px;font-size:17px}
+.updbox .bar{height:8px;border-radius:99px;background:#e3e5ea;overflow:hidden}
+.updbox .bar i{display:block;height:100%;background:var(--acc,#5b4bdb);border-radius:99px;transition:width .25s}
+.updbox small{display:block;margin-top:12px;color:#6b7280}
