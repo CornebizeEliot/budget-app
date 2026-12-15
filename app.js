@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v15';
+const VERSION = 'v16';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -66,17 +66,30 @@ async function ensureMonth(month) {
   // Nouveau compte : on part de zéro, chacun saisit ses propres revenus et charges.
 }
 
+const fetchMonth = (m, next) => Promise.all([
+  sb.from('income').select('*').eq('month', m).order('created_at'),
+  sb.from('fixed_expenses').select('*').eq('month', m).order('created_at'),
+  sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
+]);
+// Copie locale des dernières données : l'écran s'affiche tout de suite, puis se met à jour.
+const cacheKey = () => 'c:' + S.user?.id;
+function saveCache() { try { localStorage.setItem(cacheKey(), JSON.stringify({ m: S.month, income: S.income, fixed: S.fixed, expenses: S.expenses, sav: S.sav })); } catch {} }
+function hydrate() {
+  try {
+    const c = JSON.parse(localStorage.getItem(cacheKey()) || 'null');
+    if (!c || c.m !== S.month) return false;
+    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; if (c.sav) S.sav = c.sav; return true;
+  } catch { return false; }
+}
 async function load() {
   const m = S.month, next = shiftMonth(m, 1);
-  if (m === thisMonth()) await ensureMonth(m);
-  const [i, f, e] = await Promise.all([
-    sb.from('income').select('*').eq('month', m).order('created_at'),
-    sb.from('fixed_expenses').select('*').eq('month', m).order('created_at'),
-    sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
-  ]);
+  let [i, f, e] = await fetchMonth(m, next);
+  // Mois courant vide : on recopie le mois précédent, puis on relit (rare ; évite 2 requêtes à chaque ouverture).
+  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e] = await fetchMonth(m, next); }
   const err = i.error || f.error || e.error;
   if (err) return toast('Erreur de chargement : ' + err.message);
   S.income = i.data; S.fixed = f.data; S.expenses = e.data;
+  if (m === thisMonth()) saveCache();
 }
 
 async function loadRecap() {
@@ -148,11 +161,11 @@ function viewHome() {
   return `${monthNav()}
   <div class="daynav">
     <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
-    <div><b>${dayTitle(c.day)}</b><small>${isToday ? dayLabel(c.day) + ' · ' : ''}glisse ← → pour changer de jour</small></div>
+    <div><b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small></div>
     <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
   </div>
   ${!S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
-    <p class="note" style="margin:6px 0 12px">Pour calculer ton budget du jour, ajoute d'abord tes revenus du mois et tes charges fixes (loyer, téléphone, abonnements…).</p>
+    <p class="note" style="margin:6px 0 12px">Ajoute d'abord tes revenus et tes charges fixes.</p>
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
   <div class="${anim}">
   <div class="card hero">
@@ -160,7 +173,6 @@ function viewHome() {
     <div class="big ${cls(c.availEnd)}">${eur(c.availEnd)}</div>
     ${S.fx ? `<div class="sub">≈ ${other(c.availEnd)}</div>` : ''}
     <div class="sub">report ${signed(c.carry)} · prévu ${signed(c.daily)} · dépensé ${eur(c.spentDay)}</div>
-    ${isToday && c.availEnd < -0.004 ? '<div class="sub bad" style="margin-top:6px;font-weight:600">⚠️ Solde négatif : mieux vaut ne rien dépenser aujourd\'hui</div>' : ''}
   </div>
   ${S.fx ? `<p class="note" style="text-align:center;margin:-4px 0 12px">1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ¥ · taux du ${dayLabel(S.fx.date)}</p>` : ''}
   <div class="grid">
@@ -190,8 +202,7 @@ function viewFixed() {
     <button class="lnk" data-edit="${tbl}:${r.id}">Modifier</button>
     <button class="del" data-del="${tbl}:${r.id}">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
   return `${monthNav()}<h1>Charges fixes</h1>
-  <div class="card"><div class="sub note">Une modification ne vaut qu'à partir de la date choisie : les jours passés ne changent pas.</div>
-  <div class="hero"><div class="big">${eur(c.budget)}</div><div class="sub">budget variable du mois</div></div></div>
+  <div class="card"><div class="hero"><div class="big">${eur(c.budget)}</div><div class="sub">budget variable du mois</div></div></div>
   <h2>Charges · ${eur(c.totalFixed)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
     <div class="btns" style="margin-top:10px"><button data-act="addfixed">+ Facture / charge</button></div></div>
   <h2>Revenus · ${eur(c.totalIncome)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.income, 'income')}
@@ -234,8 +245,7 @@ function chart(c) {
     .map(d => `<text x="${(padL + (d - 0.5) * bw).toFixed(1)}" y="${H - 6}" text-anchor="middle" style="font-size:10px;fill:var(--mute)">${d}</text>`).join('');
   const last = c.series[c.series.length - 1];
   return `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Solde disponible en fin de journée, jour par jour">${grid}${bars}${ticks}</svg>
-    <p class="note" id="barinfo" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p>
-    <p class="note" style="text-align:center;margin:2px 0 0">Touche une barre pour voir le solde du jour.</p></div>`;
+    <p class="note" id="barinfo" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p></div>`;
 }
 
 function viewRecap() {
@@ -246,7 +256,7 @@ function viewRecap() {
       <div class="row" style="padding-top:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${r.n} dépense${r.n > 1 ? 's' : ''}</small></div>
       <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div>
       <div class="note">Budget ${eur(budget)} · dépensé ${eur(r.spent)} · charges ${eur(r.fixed)}${r.off ? ` · hors budget ${eur(r.off)}` : ''}</div></div>`;
-  }).join('') + '<p class="note">Touche un mois pour afficher son graphique.</p>';
+  }).join('');
   return `${monthNav()}<h1>Récapitulatif</h1>
   <h2>Solde en fin de journée</h2>${chart(c)}
   <h2>Mois</h2>${list}`;
@@ -276,6 +286,7 @@ async function loadSavings() {
   ]);
   if (m.error || o.error) return toast('Erreur de chargement : ' + (m.error || o.error).message);
   S.sav = { moves: m.data, offs: o.data };
+  if (S.month === thisMonth()) saveCache();
 }
 
 const bankKey = b => String(b || '').trim().toLowerCase();
@@ -320,9 +331,8 @@ function viewSavings() {
     ${S.fx ? `<div class="sub">≈ ${other(total)}</div>` : ''}
     <div class="sub">ajouté ${eur(added)} · retiré ${eur(taken + auto)}</div></div>
   <div class="btns"><button data-act="savin">+ Ajouter</button><button class="sec" data-act="savout">− Retirer</button></div>
-  ${keys.length ? `<h2>Par banque <small style="text-transform:none">· touche pour filtrer</small></h2><div class="card">${bankRows}</div>` : ''}
+  ${keys.length ? `<h2>Par banque</h2><div class="card">${bankRows}</div>` : ''}
   <h2>Historique${f === null ? '' : ' · ' + (f === '' ? 'non précisée' : esc(names.get(f)))} ${f === null ? '' : '<button class="lnk" data-act="bankclear">tout voir</button>'}</h2><div class="card">${rows}</div>
-  <p class="note">Les dépenses cochées « hors budget » sont retirées automatiquement d'ici.</p>
   <p class="note" style="text-align:center">${VERSION}</p>`;
 }
 
@@ -583,7 +593,6 @@ function lineForm(tbl, row = {}) {
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
     <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}">
     ${dateField('l-from', row.id ? defaultFrom() : S.month, row.id ? 'Nouveau montant à partir du' : 'À partir du')}
-    <p class="note" style="margin:-4px 0 10px">${row.id ? 'Les jours avant cette date ne changent pas.' : 'Par défaut : tout le mois. Choisis une date plus tardive si ça ne commence que plus tard.'}</p>
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
     <p class="err" id="l-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
@@ -633,7 +642,6 @@ function lineForm(tbl, row = {}) {
 function deleteLine(tbl, row) {
   const el = sheet(`<h3>Supprimer « ${esc(row.label)} »</h3>
     ${dateField('d-from', defaultFrom(), 'Tu ne l\'as plus à partir du')}
-    <p class="note" style="margin:-4px 0 10px">Les jours avant cette date gardent ce montant. Pour l'effacer complètement, choisis le 1er du mois.</p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="ok">Supprimer</button></div>`);
   el.onclick = async e => {
     const a = e.target.dataset.a;
@@ -661,7 +669,12 @@ document.addEventListener('click', async e => {
   }
   const t = e.target.closest('button,[data-openmonth],[data-bank]'); if (!t || !S.user) return;
   const d = t.dataset;
-  if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); if (d.tab === 'sav') await loadSavings(); return render(); }
+  if (d.tab) {
+    S.tab = d.tab; render();                                   // affichage immédiat avec les données déjà en mémoire
+    if (d.tab === 'recap') await loadRecap(); else if (d.tab === 'sav') await loadSavings(); else return;
+    if (S.tab === d.tab && !document.getElementById('sheet')) render();
+    return;
+  }
   if (d.bank !== undefined) { const k = d.bank === '__none__' ? '' : d.bank; S.bankFilter = S.bankFilter === k ? null : k; return render(); }
   if (d.act === 'bankclear') { S.bankFilter = null; return render(); }
   if (d.editbank) return editBank(d.editbank);
@@ -701,7 +714,13 @@ sb.auth.onAuthStateChange((_ev, session) => {
   if (!first && S.user?.id === was) return;
   setTimeout(async () => {
     S.loaded = false;
-    if (S.user) { S.month = thisMonth(); loadFx(); await load(); loadSavings(); S.loaded = true; }
+    if (S.user) {
+      S.month = thisMonth(); loadFx();
+      if (hydrate()) { S.loaded = true; render(); }          // affichage instantané des dernières données
+      const sv = loadSavings(); await load(); S.loaded = true; render(); sv.then(() => { if (S.tab === 'sav') render(); });
+      return;
+    }
+    for (const k of Object.keys(localStorage)) if (k.startsWith('c:')) localStorage.removeItem(k);
     render();
   }, 0);
 });
