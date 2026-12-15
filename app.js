@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v14';
+const VERSION = 'v15';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -582,8 +582,8 @@ function lineForm(tbl, row = {}) {
   const el = sheet(`<h3>${row.id ? 'Modifier' : isFixed ? 'Nouvelle charge / facture' : 'Nouveau revenu'}</h3>
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
     <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}">
-    ${dateField('l-from', defaultFrom(), row.id ? 'Nouveau montant à partir du' : 'À partir du')}
-    <p class="note" style="margin:-4px 0 10px">Les jours avant cette date ne changent pas.</p>
+    ${dateField('l-from', row.id ? defaultFrom() : S.month, row.id ? 'Nouveau montant à partir du' : 'À partir du')}
+    <p class="note" style="margin:-4px 0 10px">${row.id ? 'Les jours avant cette date ne changent pas.' : 'Par défaut : tout le mois. Choisis une date plus tardive si ça ne commence que plus tard.'}</p>
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
     <p class="err" id="l-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
@@ -609,7 +609,7 @@ function lineForm(tbl, row = {}) {
     input.onchange = null;
     const label = document.getElementById('l-label').value.trim();
     const amount = num(document.getElementById('l-amount').value);
-    const from = document.getElementById('l-from').value || defaultFrom();
+    const from = document.getElementById('l-from').value || (row.id ? defaultFrom() : S.month);
     if (!label || !(amount >= 0)) return (document.getElementById('l-err').textContent = 'Nom et montant requis.');
     e.target.disabled = true;
     let res;
