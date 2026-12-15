@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v8';
+const VERSION = 'v9';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -66,18 +66,23 @@ async function load() {
 
 async function loadRecap() {
   const [i, f, e] = await Promise.all([
-    sb.from('income').select('month,amount'), sb.from('fixed_expenses').select('month,amount'),
-    sb.from('expenses').select('spent_on,amount'),
+    sb.from('income').select('month,amount,starts_on,ends_on'), sb.from('fixed_expenses').select('month,amount,starts_on,ends_on'),
+    sb.from('expenses').select('spent_on,amount,off_budget'),
   ]);
   const by = {};
-  const get = k => (by[k] ??= { month: k, income: 0, fixed: 0, spent: 0, n: 0 });
-  (i.data || []).forEach(r => get(r.month).income += +r.amount);
-  (f.data || []).forEach(r => get(r.month).fixed += +r.amount);
-  (e.data || []).forEach(r => { const x = get(r.spent_on.slice(0, 7) + '-01'); x.spent += +r.amount; x.n++; });
-  S.recap = Object.values(by).sort((a, b) => b.month.localeCompare(a.month));
+  const get = k => (by[k] ??= { month: k, inc: [], fix: [], exp: [], off: 0, n: 0 });
+  (i.data || []).forEach(r => get(r.month).inc.push(r));
+  (f.data || []).forEach(r => get(r.month).fix.push(r));
+  (e.data || []).forEach(r => { const x = get(r.spent_on.slice(0, 7) + '-01'); x.n++; if (r.off_budget) x.off += +r.amount; else x.exp.push(r); });
+  const today = ymd(new Date());
+  S.recap = Object.values(by).map(x => {
+    const c = compute(x.month, today, x.inc, x.fix, x.exp);        // même calcul que l'accueil (charges datées)
+    return { month: x.month, budget: c.budget, spent: c.spent, fixed: c.totalFixed, off: x.off, n: x.n };
+  }).sort((a, b) => b.month.localeCompare(a.month));
 }
 
-const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, S.expenses, S.day); S.day = c.day; return c; };
+const inBudget = () => S.expenses.filter(e => !e.off_budget);
+const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day); S.day = c.day; return c; };
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
 // Au changement de jour, on revient sur « aujourd'hui ».
@@ -112,8 +117,8 @@ function monthNav() {
 function expenseRows(list, withDel = true) {
   if (!list.length) return '<p class="note">Aucune dépense pour le moment.</p>';
   return list.map(e => `<div class="row" data-exp="${e.id}">
-    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
-    <div class="a">−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
+    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.off_budget ? ' · hors budget (économies)' : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
+    <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}">Ticket</button>` : ''}
     ${withDel ? `<button class="del" data-delexp="${e.id}">✕</button>` : ''}</div>`).join('');
 }
@@ -150,6 +155,7 @@ function viewHome() {
     <div class="row"><div class="t"><small>Charges fixes</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
     <div class="row"><div class="t"><small>Budget du mois · ${eur(c.daily)} / jour</small></div><div class="a">${eur(c.budget)}</div></div>
     <div class="row"><div class="t"><small>Dépensé</small></div><div class="a">−${eur(c.spent)}</div></div>
+    ${S.expenses.some(e => e.off_budget) ? `<div class="row"><div class="t"><small>Hors budget (économies)</small></div><div class="a" style="color:var(--mute)">−${eur(S.expenses.filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0))}</div></div>` : ''}
     <div class="bar"><i style="width:${pct}%;background:${c.remaining < 0 ? 'var(--bad)' : 'var(--acc)'}"></i></div>
   </div>
   <h2>${isToday ? "Dépenses d'aujourd'hui" : 'Dépenses du ' + dayLabel(c.day)}</h2><div class="card">${expenseRows(dayExp)}</div>
@@ -174,25 +180,41 @@ function viewFixed() {
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>`;
 }
 
+// Axe vertical « propre » : graduations rondes, qui s'adaptent aux valeurs du mois (jamais plus large que nécessaire).
+function niceAxis(lo, hi) {
+  const span = Math.max(hi - lo, 10);
+  const steps = [1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 5000];
+  const step = steps.find(st => span * 1.1 / st <= 5) || 10000;
+  return { step, min: Math.floor((lo * 1.05) / step) * step, max: Math.ceil((hi * 1.05) / step) * step };
+}
+const axisLabel = v => {
+  const n = curMode() === 'JPY' ? Math.round(v * S.fx.JPY) : v;
+  const t = Math.abs(n).toLocaleString('fr-FR') + (curMode() === 'JPY' ? ' ¥' : ' €');
+  return n < 0 ? '−' + t : t;
+};
+
 // Graphique : une barre par jour = solde disponible en fin de journée (vert au-dessus de 0, rouge en dessous).
 function chart(c) {
-  const W = 340, H = 170, top = 8, bot = 22, plotH = H - top - bot, n = c.nDays;
+  const W = 340, H = 180, top = 10, bot = 22, padL = curMode() === 'JPY' ? 58 : 46, plotW = W - padL, plotH = H - top - bot, n = c.nDays;
   const vals = c.series.map(x => x.avail);
-  const pos = Math.max(0, ...vals), neg = Math.max(0, ...vals.map(v => -v));
-  const total = pos + neg || 1;
-  const y0 = top + plotH * (pos / total);
-  const bw = W / n;
+  const ax = niceAxis(Math.min(0, ...vals), Math.max(0, ...vals));
+  const Y = v => top + plotH * (ax.max - v) / (ax.max - ax.min);
+  const y0 = Y(0), bw = plotW / n;
+  let grid = '';
+  for (let v = ax.min; v <= ax.max + 1e-9; v += ax.step) {
+    grid += `<line x1="${padL}" x2="${W}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}" stroke="var(--line)" stroke-width="${v === 0 ? 1.5 : 0.6}"/>
+      <text x="${padL - 5}" y="${(Y(v) + 3.5).toFixed(1)}" text-anchor="end" style="font-size:10px;fill:var(--mute)">${axisLabel(v)}</text>`;
+  }
   const bars = c.series.map((x, i) => {
-    const h = Math.max(1.5, Math.abs(x.avail) / total * plotH);
+    const h = Math.max(1.5, Math.abs(Y(x.avail) - y0));
     const y = x.avail >= 0 ? y0 - h : y0;
-    return `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${Math.abs(x.avail) < 0.5 ? 'var(--line)' : x.avail >= 0 ? 'var(--ok)' : 'var(--bad)'}"/>
-      <rect data-bar="${x.date}" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - bot}" fill="transparent"/>`;
+    return `<rect x="${(padL + i * bw + bw * 0.15).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${Math.abs(x.avail) < 0.5 ? 'var(--line)' : x.avail >= 0 ? 'var(--ok)' : 'var(--bad)'}"/>
+      <rect data-bar="${x.date}" x="${(padL + i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - bot}" fill="transparent"/>`;
   }).join('');
   const ticks = [...new Set([1, 5, 10, 15, 20, 25, n])].filter(d => d <= n)
-    .map(d => `<text x="${((d - 0.5) * bw).toFixed(1)}" y="${H - 6}" text-anchor="middle" style="font-size:10px;fill:var(--mute)">${d}</text>`).join('');
+    .map(d => `<text x="${(padL + (d - 0.5) * bw).toFixed(1)}" y="${H - 6}" text-anchor="middle" style="font-size:10px;fill:var(--mute)">${d}</text>`).join('');
   const last = c.series[c.series.length - 1];
-  return `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Solde disponible en fin de journée, jour par jour">
-      <line x1="0" x2="${W}" y1="${y0.toFixed(1)}" y2="${y0.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>${bars}${ticks}</svg>
+  return `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Solde disponible en fin de journée, jour par jour">${grid}${bars}${ticks}</svg>
     <p class="note" id="barinfo" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p>
     <p class="note" style="text-align:center;margin:2px 0 0">Touche une barre pour voir le solde du jour.</p></div>`;
 }
@@ -200,11 +222,11 @@ function chart(c) {
 function viewRecap() {
   const c = calc();
   const list = !S.recap.length ? '<p class="note">Pas encore de données.</p>' : S.recap.map(r => {
-    const budget = r.income - r.fixed, left = budget - r.spent;
+    const budget = r.budget, left = budget - r.spent;
     return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer;${r.month === S.month ? 'outline:2px solid var(--acc)' : ''}">
       <div class="row" style="padding-top:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${r.n} dépense${r.n > 1 ? 's' : ''}</small></div>
       <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div>
-      <div class="note">Budget ${eur(budget)} · dépensé ${eur(r.spent)} · charges ${eur(r.fixed)}</div></div>`;
+      <div class="note">Budget ${eur(budget)} · dépensé ${eur(r.spent)} · charges ${eur(r.fixed)}${r.off ? ` · hors budget ${eur(r.off)}` : ''}</div></div>`;
   }).join('') + '<p class="note">Touche un mois pour afficher son graphique.</p>';
   return `${monthNav()}<h1>Récapitulatif</h1>
   <h2>Solde en fin de journée</h2>${chart(c)}
@@ -347,6 +369,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, essence, resto avec Léa" value="${esc(label)}">
     <label>Magasin (facultatif)</label><input id="f-store" value="${esc(store)}">
     <label>Date</label><input id="f-date" type="date" value="${esc(date)}">
+    <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" style="width:22px;height:22px;margin:0"> Hors budget (payé avec mes économies)</label>
     <p class="err" id="f-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   const val = id => document.getElementById(id).value;
@@ -378,6 +401,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     const { error } = await sb.from('expenses').insert({
       amount: amt, label: lbl, store: val('f-store').trim() || null, spent_on, source, receipt_path,
       original_amount: cur === 'EUR' ? null : orig, original_currency: cur === 'EUR' ? null : cur,
+      off_budget: document.getElementById('f-off').checked,
     });
     if (error) { e.target.disabled = false; return (err.textContent = error.message); }
     closeSheet(); toast('Dépense ajoutée'); await refresh();

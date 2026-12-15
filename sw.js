@@ -1,4 +1,4 @@
-const C = 'budget-v8';
+const C = 'budget-v9';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'calc.js', 'vendor/supabase.js', 'style.css', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(C).then(c => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
