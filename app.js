@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v9';
+const VERSION = 'v10';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -22,7 +22,7 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { day: null, dir: 0, lastToday: null, fx: null, user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [] };
+const S = { day: null, dir: 0, lastToday: null, fx: null, user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [], sav: { moves: [], offs: [] } };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -93,14 +93,14 @@ const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(y
 /* ---------- Rendu ---------- */
 function render() {
   if (!S.user) return renderLogin();
-  const body = { home: viewHome, fixed: viewFixed, recap: viewRecap }[S.tab]();
+  const body = { home: viewHome, fixed: viewFixed, recap: viewRecap, sav: viewSavings }[S.tab]();
   $app.innerHTML = body + `
   <nav>
     <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}"><span>🏠</span>Aujourd'hui</button>
     <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}"><span>🧾</span>Charges</button>
     <button class="plus" data-act="add" aria-label="Ajouter">+</button>
     <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}"><span>📊</span>Récap</button>
-    <button data-act="logout"><span>⎋</span>Sortir</button>
+    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}"><span>💰</span>Économies</button>
   </nav>`;
   S.dir = 0;
 }
@@ -177,7 +177,8 @@ function viewFixed() {
   <h2>Charges · ${eur(c.totalFixed)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
     <div class="btns" style="margin-top:10px"><button data-act="addfixed">+ Facture / charge</button></div></div>
   <h2>Revenus · ${eur(c.totalIncome)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.income, 'income')}
-    <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>`;
+    <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>
+  <div class="btns" style="margin-top:24px"><button class="sec" data-act="logout">Se déconnecter</button></div>`;
 }
 
 // Axe vertical « propre » : graduations rondes, qui s'adaptent aux valeurs du mois (jamais plus large que nécessaire).
@@ -247,6 +248,66 @@ function renderLogin(msg = '') {
   };
   document.getElementById('li').onclick = () => go(false);
   document.getElementById('su').onclick = () => go(true);
+}
+
+/* ---------- Économies ---------- */
+async function loadSavings() {
+  const [m, o] = await Promise.all([
+    sb.from('savings_moves').select('*').order('moved_on', { ascending: false }).order('created_at', { ascending: false }),
+    sb.from('expenses').select('id,spent_on,amount,label').eq('off_budget', true),
+  ]);
+  if (m.error || o.error) return toast('Erreur de chargement : ' + (m.error || o.error).message);
+  S.sav = { moves: m.data, offs: o.data };
+}
+
+function viewSavings() {
+  const { moves, offs } = S.sav;
+  const added = moves.filter(x => x.amount > 0).reduce((t, x) => t + +x.amount, 0);
+  const taken = -moves.filter(x => x.amount < 0).reduce((t, x) => t + +x.amount, 0);
+  const auto = offs.reduce((t, x) => t + +x.amount, 0);          // dépenses « hors budget » = retraits automatiques
+  const total = added - taken - auto;
+  const lines = [
+    ...moves.map(x => ({ id: x.id, date: x.moved_on, label: x.label, amount: +x.amount, auto: false, at: x.created_at })),
+    ...offs.map(x => ({ date: x.spent_on, label: x.label, amount: -x.amount, auto: true, at: '' })),
+  ].sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at));
+  const rows = lines.map(l => `<div class="row">
+    <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.auto ? ' · dépense hors budget' : ''}</small></div>
+    <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
+    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
+  return `<div class="months"><h1 style="margin:0">Économies</h1>
+    <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>
+  <div class="card hero"><div class="sub">Total des économies</div><div class="big ${cls(total)}">${eur(total)}</div>
+    ${S.fx ? `<div class="sub">≈ ${other(total)}</div>` : ''}
+    <div class="sub">ajouté ${eur(added)} · retiré ${eur(taken + auto)}</div></div>
+  <div class="btns"><button data-act="savin">+ Ajouter</button><button class="sec" data-act="savout">− Retirer</button></div>
+  <h2>Historique</h2><div class="card">${rows}</div>
+  <p class="note">Les dépenses cochées « hors budget » sont retirées automatiquement d'ici.</p>
+  <p class="note" style="text-align:center">${VERSION}</p>`;
+}
+
+function savForm(sign) {
+  const inn = sign > 0;
+  const el = sheet(`<h3>${inn ? 'Ajouter de l\'argent' : 'Retirer de l\'argent'}</h3>
+    <label>Montant (€)</label><input id="s-amount" type="number" inputmode="decimal" step="0.01" min="0">
+    <label>${inn ? 'D\'où vient cet argent ? *' : 'Pour quelle raison ? *'}</label>
+    <input id="s-label" placeholder="${inn ? 'ex : bourse, job en Suisse, cadeau' : 'ex : nouveau téléphone, voyage'}">
+    <label>Date</label><input id="s-date" type="date" value="${ymd(new Date())}">
+    <p class="err" id="s-err"></p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  el.onclick = async e => {
+    const a = e.target.dataset.a;
+    if (e.target === el || a === 'cancel') return closeSheet();
+    if (a !== 'save') return;
+    const amt = parseFloat(document.getElementById('s-amount').value.replace(',', '.'));
+    const label = document.getElementById('s-label').value.trim();
+    const err = document.getElementById('s-err');
+    if (!(amt > 0)) return (err.textContent = 'Indique un montant.');
+    if (!label) return (err.textContent = inn ? "Indique d'où vient l'argent." : 'Indique la raison.');
+    e.target.disabled = true;
+    const { error } = await sb.from('savings_moves').insert({ amount: sign * amt, label, moved_on: document.getElementById('s-date').value || ymd(new Date()) });
+    if (error) { e.target.disabled = false; return (err.textContent = error.message); }
+    closeSheet(); toast(inn ? 'Argent ajouté' : 'Argent retiré'); await refresh();
+  };
 }
 
 /* ---------- Feuille de saisie ---------- */
@@ -501,7 +562,7 @@ function deleteLine(tbl, row) {
 }
 
 /* ---------- Actions ---------- */
-async function refresh() { syncToday(); await load(); if (S.tab === 'recap') await loadRecap(); render(); }
+async function refresh() { syncToday(); await load(); if (S.tab === 'recap') await loadRecap(); if (S.tab === 'sav') await loadSavings(); render(); }
 
 document.addEventListener('click', async e => {
   const bar = e.target.closest('[data-bar]');
@@ -512,7 +573,10 @@ document.addEventListener('click', async e => {
   }
   const t = e.target.closest('button,[data-openmonth]'); if (!t || !S.user) return;
   const d = t.dataset;
-  if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); return render(); }
+  if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); if (d.tab === 'sav') await loadSavings(); return render(); }
+  if (d.act === 'savin') return savForm(1);
+  if (d.act === 'savout') return savForm(-1);
+  if (d.delsav && confirm('Supprimer ce mouvement ?')) { await sb.from('savings_moves').delete().eq('id', d.delsav); toast('Supprimé'); return refresh(); }
   if (d.act === 'add') return pickAddType();
   if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'JPY' : 'EUR'); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
