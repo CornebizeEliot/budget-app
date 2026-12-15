@@ -35,3 +35,6 @@ nav .plus{background:var(--acc);color:#fff;width:56px;height:56px;border-radius:
 .daynav button{background:#eef0f4;color:var(--acc);font-size:22px;width:44px;height:40px;padding:0}
 @keyframes inL{from{transform:translateX(-28px);opacity:.2}}@keyframes inR{from{transform:translateX(28px);opacity:.2}}
 .inL{animation:inL .2s ease-out}.inR{animation:inR .2s ease-out}
+
+nav .ico{display:block}nav button.on .ico{stroke-width:2.2}
+nav .plus{display:flex;align-items:center;justify-content:center}

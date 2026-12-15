@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v11';
+const VERSION = 'v12';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -11,6 +11,15 @@ const yenX = n => { n = Math.round(Number(n) || 0); if (n === 0) n = 0; return `
 const curMode = () => (localStorage.getItem('cur') === 'JPY' && S.fx?.JPY ? 'JPY' : 'EUR');
 const eur = n => { if (Math.abs(n) < 0.005) n = 0; return curMode() === 'JPY' ? yenX(n * S.fx.JPY) : eurX(n); };
 const other = n => { if (Math.abs(n) < 0.005) n = 0; return S.fx?.JPY ? (curMode() === 'JPY' ? eurX(n) : yenX(n * S.fx.JPY)) : ''; };
+const ICONS = {
+  home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
+  receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
+  chart: '<path d="M5 20V11M12 20V4M19 20v-6"/>',
+  wallet: '<path d="M3 7a2 2 0 0 1 2-2h12v3"/><path d="M3 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
+};
+const ico = (n, sz = 24) => `<svg class="ico" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const monthName = k => { const d = parse(k); return `${MOIS[d.getMonth()]} ${d.getFullYear()}`; };
@@ -96,11 +105,11 @@ function render() {
   const body = { home: viewHome, fixed: viewFixed, recap: viewRecap, sav: viewSavings }[S.tab]();
   $app.innerHTML = body + `
   <nav>
-    <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}"><span>🏠</span>Aujourd'hui</button>
-    <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}"><span>🧾</span>Charges</button>
-    <button class="plus" data-act="add" aria-label="Ajouter">+</button>
-    <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}"><span>📊</span>Récap</button>
-    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}"><span>💰</span>Économies</button>
+    <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}">${ico('home')}Aujourd'hui</button>
+    <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}">${ico('receipt')}Charges</button>
+    <button class="plus" data-act="add" aria-label="Ajouter">${ico('plus', 28)}</button>
+    <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}">${ico('chart')}Récap</button>
+    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}">${ico('wallet')}Économies</button>
   </nav>`;
   S.dir = 0;
 }
@@ -289,13 +298,13 @@ function viewSavings() {
   if (bal.has('')) keys.push('');
   const f = S.bankFilter;                                          // null = tout, sinon clé de banque ('' = non précisée)
   const bankRows = keys.map(k => `<div class="row" data-bank="${esc(k === '' ? '__none__' : k)}" style="cursor:pointer;${f === k ? 'background:#eef0ff;border-radius:10px;padding-left:8px;padding-right:8px' : ''}">
-    <div class="t"><b>🏦 ${k === '' ? 'Non précisée' : esc(names.get(k))}</b></div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
+    <div class="t"><b style="display:flex;align-items:center;gap:8px"><span style="color:var(--acc);display:flex">${ico('bank', 18)}</span>${k === '' ? 'Non précisée' : esc(names.get(k))}</b></div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
 
   const shown = f === null ? all : all.filter(l => l.key === f);
   const rows = shown.map(l => `<div class="row">
     <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key ? ' · ' + esc(names.get(l.key)) : ''}${l.auto ? ' · dépense hors budget' : ''}</small></div>
     <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
-    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
+    ${l.auto ? '' : `<button class="lnk" data-editbank="${l.id}">Banque</button><button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
   return `<div class="months"><h1 style="margin:0">Économies</h1>
     <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>
   <div class="card hero"><div class="sub">Total des économies</div><div class="big ${cls(total)}">${eur(total)}</div>
@@ -308,21 +317,39 @@ function viewSavings() {
   <p class="note" style="text-align:center">${VERSION}</p>`;
 }
 
+const BANK_SUGGEST = ['Boursorama', 'Revolut', 'N26', 'BNP Paribas', 'Société Générale', 'Crédit Agricole', 'LCL', 'Caisse d\'Épargne', 'Banque Populaire', 'Crédit Mutuel', 'La Banque Postale', 'CIC', 'MUFG', 'Mizuho', 'SMBC', 'Japan Post Bank', 'Wise', 'Liquide'];
+
+// Sélecteur de banque : liste des banques déjà saisies + « nouvelle banque » (avec suggestions de noms).
+function bankPicker(selected = '') {
+  const bs = bankList(), none = !bs.length;
+  return `<label>Banque où se trouve l'argent</label>
+    ${none ? '' : `<select id="bp-sel"><option value="">Non précisée</option>${bs.map(b => `<option value="${esc(b)}" ${bankKey(b) === bankKey(selected) ? 'selected' : ''}>${esc(b)}</option>`).join('')}<option value="__new__">+ Nouvelle banque…</option></select>`}
+    <input id="bp-new" list="bank-suggest" placeholder="${none ? 'Choisis ou tape le nom de ta banque' : 'Nom de la nouvelle banque'}" style="display:${none ? 'block' : 'none'}">
+    <datalist id="bank-suggest">${BANK_SUGGEST.map(b => `<option value="${esc(b)}">`).join('')}</datalist>`;
+}
+function wireBankPicker() {
+  const sel = document.getElementById('bp-sel'), inp = document.getElementById('bp-new');
+  if (sel) sel.addEventListener('change', () => { inp.style.display = sel.value === '__new__' ? 'block' : 'none'; if (sel.value === '__new__') inp.focus(); });
+}
+function readBankPicker() {
+  const sel = document.getElementById('bp-sel'), inp = document.getElementById('bp-new');
+  const typed = !sel || sel.value === '__new__';
+  let bank = typed ? inp.value.trim() : sel.value;
+  if (sel && sel.value === '__new__' && !bank) return { err: 'Indique le nom de la banque.' };
+  return { bank: bankNames().get(bankKey(bank)) || bank || null };     // réutilise l'orthographe d'une banque déjà saisie
+}
+
 function savForm(sign) {
-  const inn = sign > 0;
-  const bs = bankList(), none = !bs.length, last = (S.sav.moves[0]?.bank || '').trim();
+  const inn = sign > 0, last = (S.sav.moves[0]?.bank || '').trim();
   const el = sheet(`<h3>${inn ? 'Ajouter de l\'argent' : 'Retirer de l\'argent'}</h3>
     <label>Montant (€)</label><input id="s-amount" type="number" inputmode="decimal" step="0.01" min="0">
     <label>${inn ? 'D\'où vient cet argent ? *' : 'Pour quelle raison ? *'}</label>
     <input id="s-label" placeholder="${inn ? 'ex : bourse, job en Suisse, cadeau' : 'ex : nouveau téléphone, voyage'}">
-    <label>Banque (facultatif)</label>
-    ${none ? '' : `<select id="s-bank"><option value="">Non précisée</option>${bs.map(b => `<option value="${esc(b)}" ${bankKey(b) === bankKey(last) ? 'selected' : ''}>${esc(b)}</option>`).join('')}<option value="__new__">+ Nouvelle banque…</option></select>`}
-    <input id="s-bank-new" placeholder="Nom de la banque" style="display:${none ? 'block' : 'none'}">
+    ${bankPicker(last)}
     <label>Date</label><input id="s-date" type="date" value="${ymd(new Date())}">
     <p class="err" id="s-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
-  const sel = document.getElementById('s-bank'), inp = document.getElementById('s-bank-new');
-  if (sel) sel.addEventListener('change', () => { inp.style.display = sel.value === '__new__' ? 'block' : 'none'; if (sel.value === '__new__') inp.focus(); });
+  wireBankPicker();
   el.onclick = async e => {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
@@ -332,13 +359,30 @@ function savForm(sign) {
     const err = document.getElementById('s-err');
     if (!(amt > 0)) return (err.textContent = 'Indique un montant.');
     if (!label) return (err.textContent = inn ? "Indique d'où vient l'argent." : 'Indique la raison.');
-    let bank = none || sel.value === '__new__' ? inp.value.trim() : sel.value;
-    if (sel && sel.value === '__new__' && !bank) return (err.textContent = 'Indique le nom de la banque.');
-    bank = bankNames().get(bankKey(bank)) || bank || null;           // réutilise l'orthographe d'une banque déjà saisie
+    const b = readBankPicker(); if (b.err) return (err.textContent = b.err);
     e.target.disabled = true;
-    const { error } = await sb.from('savings_moves').insert({ amount: sign * amt, label, bank, moved_on: document.getElementById('s-date').value || ymd(new Date()) });
+    const { error } = await sb.from('savings_moves').insert({ amount: sign * amt, label, bank: b.bank, moved_on: document.getElementById('s-date').value || ymd(new Date()) });
     if (error) { e.target.disabled = false; return (err.textContent = error.message); }
     closeSheet(); toast(inn ? 'Argent ajouté' : 'Argent retiré'); await refresh();
+  };
+}
+
+// Changer la banque d'un mouvement déjà saisi.
+function editBank(id) {
+  const mv = S.sav.moves.find(x => x.id === id); if (!mv) return;
+  const el = sheet(`<h3>Banque de « ${esc(mv.label)} »</h3>${bankPicker(mv.bank || '')}
+    <p class="err" id="s-err"></p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  wireBankPicker();
+  el.onclick = async e => {
+    const a = e.target.dataset.a;
+    if (e.target === el || a === 'cancel') return closeSheet();
+    if (a !== 'save') return;
+    const b = readBankPicker(); if (b.err) return (document.getElementById('s-err').textContent = b.err);
+    e.target.disabled = true;
+    const { error } = await sb.from('savings_moves').update({ bank: b.bank }).eq('id', id);
+    if (error) { e.target.disabled = false; return (document.getElementById('s-err').textContent = error.message); }
+    closeSheet(); toast('Banque mise à jour'); await refresh();
   };
 }
 
@@ -611,6 +655,7 @@ document.addEventListener('click', async e => {
   if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); if (d.tab === 'sav') await loadSavings(); return render(); }
   if (d.bank !== undefined) { const k = d.bank === '__none__' ? '' : d.bank; S.bankFilter = S.bankFilter === k ? null : k; return render(); }
   if (d.act === 'bankclear') { S.bankFilter = null; return render(); }
+  if (d.editbank) return editBank(d.editbank);
   if (d.act === 'savin') return savForm(1);
   if (d.act === 'savout') return savForm(-1);
   if (d.delsav && confirm('Supprimer ce mouvement ?')) { await sb.from('savings_moves').delete().eq('id', d.delsav); toast('Supprimé'); return refresh(); }
