@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v12';
+const VERSION = 'v13';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -20,6 +20,17 @@ const ICONS = {
   bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
 };
 const ico = (n, sz = 24) => `<svg class="ico" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
+// Montants : on accepte la virgule ou le point (clavier français de l'iPhone), les espaces sont ignorés.
+const num = v => parseFloat(String(v ?? '').replace(/\s/g, '').replace(',', '.'));
+// Les champs de montant n'acceptent que chiffres + un seul séparateur décimal.
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t.classList?.contains('amt')) return;
+  let v = t.value.replace(/[^\d.,]/g, '');
+  const i = v.search(/[.,]/);
+  if (i >= 0) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/[.,]/g, '');
+  if (v !== t.value) t.value = v;
+});
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const monthName = k => { const d = parse(k); return `${MOIS[d.getMonth()]} ${d.getFullYear()}`; };
@@ -342,7 +353,7 @@ function readBankPicker() {
 function savForm(sign) {
   const inn = sign > 0, last = (S.sav.moves[0]?.bank || '').trim();
   const el = sheet(`<h3>${inn ? 'Ajouter de l\'argent' : 'Retirer de l\'argent'}</h3>
-    <label>Montant (€)</label><input id="s-amount" type="number" inputmode="decimal" step="0.01" min="0">
+    <label>Montant (€)</label><input id="s-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00">
     <label>${inn ? 'D\'où vient cet argent ? *' : 'Pour quelle raison ? *'}</label>
     <input id="s-label" placeholder="${inn ? 'ex : bourse, job en Suisse, cadeau' : 'ex : nouveau téléphone, voyage'}">
     ${bankPicker(last)}
@@ -354,7 +365,7 @@ function savForm(sign) {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
     if (a !== 'save') return;
-    const amt = parseFloat(document.getElementById('s-amount').value.replace(',', '.'));
+    const amt = num(document.getElementById('s-amount').value);
     const label = document.getElementById('s-label').value.trim();
     const err = document.getElementById('s-err');
     if (!(amt > 0)) return (err.textContent = 'Indique un montant.');
@@ -500,7 +511,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
   const el = sheet(`<h3>${source === 'ticket' ? 'Vérifie le ticket' : 'Dépense manuelle'}</h3>
     ${note ? `<p class="note">${esc(note)}</p>` : ''}
     <label>Montant</label>
-    <div style="display:flex;gap:8px"><input id="f-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(amount)}">
+    <div style="display:flex;gap:8px"><input id="f-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(amount)}">
     <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, essence, resto avec Léa" value="${esc(label)}">
@@ -512,7 +523,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   const val = id => document.getElementById(id).value;
   const updConv = async () => {
-    const cur = val('f-cur'), a = parseFloat(val('f-amount').replace(',', '.')), box = document.getElementById('f-conv');
+    const cur = val('f-cur'), a = num(val('f-amount')), box = document.getElementById('f-conv');
     if (!box) return;
     if (cur === 'EUR' || !(a > 0)) return (box.textContent = '');
     const rate = await rateToEur(cur, val('f-date') || ymd(new Date()));
@@ -524,7 +535,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
   el.onclick = async e => {
     if (e.target === el || e.target.dataset.a === 'cancel') return closeSheet();
     if (e.target.dataset.a !== 'save') return;
-    const orig = parseFloat(val('f-amount').replace(',', '.'));
+    const orig = num(val('f-amount'));
     const cur = val('f-cur');
     const lbl = val('f-label').trim();
     const err = document.getElementById('f-err');
@@ -572,7 +583,7 @@ function lineForm(tbl, row = {}) {
   const isFixed = tbl === 'fixed_expenses';
   const el = sheet(`<h3>${row.id ? 'Modifier' : isFixed ? 'Nouvelle charge / facture' : 'Nouveau revenu'}</h3>
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
-    <label>Montant (€)</label><input id="l-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(row.amount ?? '')}">
+    <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}">
     ${dateField('l-from', defaultFrom(), row.id ? 'Nouveau montant à partir du' : 'À partir du')}
     <p class="note" style="margin:-4px 0 10px">Les jours avant cette date ne changent pas.</p>
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
@@ -599,7 +610,7 @@ function lineForm(tbl, row = {}) {
     if (a !== 'save') return;
     input.onchange = null;
     const label = document.getElementById('l-label').value.trim();
-    const amount = parseFloat(document.getElementById('l-amount').value.replace(',', '.'));
+    const amount = num(document.getElementById('l-amount').value);
     const from = document.getElementById('l-from').value || defaultFrom();
     if (!label || !(amount >= 0)) return (document.getElementById('l-err').textContent = 'Nom et montant requis.');
     e.target.disabled = true;
