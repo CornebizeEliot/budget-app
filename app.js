@@ -2,11 +2,11 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad } from './calc.js';
 
-const VERSION = 'v6';
+const VERSION = 'v7';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
-const eurX = n => (Number(n) || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
-const yenX = n => `${Math.round(Number(n) || 0).toLocaleString('fr-FR')} ¥`;
+const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
+const yenX = n => { n = Math.round(Number(n) || 0); if (n === 0) n = 0; return `${n.toLocaleString('fr-FR')} ¥`; };
 // Devise d'affichage choisie (€ ou ¥), mémorisée sur le téléphone. Les montants restent stockés en euros.
 const curMode = () => (localStorage.getItem('cur') === 'JPY' && S.fx?.JPY ? 'JPY' : 'EUR');
 const eur = n => (curMode() === 'JPY' ? yenX(n * S.fx.JPY) : eurX(n));
@@ -22,7 +22,7 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { fx: null, user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [] };
+const S = { day: null, dir: 0, lastToday: null, fx: null, user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [] };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -77,7 +77,13 @@ async function loadRecap() {
   S.recap = Object.values(by).sort((a, b) => b.month.localeCompare(a.month));
 }
 
-const calc = () => compute(S.month, ymd(new Date()), S.income, S.fixed, S.expenses);
+const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, S.expenses, S.day); S.day = c.day; return c; };
+const signed = n => (n < -0.004 ? '−' : '+') + eur(Math.abs(n));
+const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
+// Au changement de jour, on revient sur « aujourd'hui ».
+function syncToday() { const t = ymd(new Date()); if (S.lastToday && S.lastToday !== t) S.day = null; S.lastToday = t; }
+function go(dir) { const c = calc(), d = dir < 0 ? c.prev : c.next; if (!d) return; S.day = d; S.dir = dir; render(); }
+const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(ymd(new Date()), -1) ? 'Hier' : dayLabel(d);
 
 /* ---------- Rendu ---------- */
 function render() {
@@ -91,6 +97,7 @@ function render() {
     <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}"><span>📊</span>Récap</button>
     <button data-act="logout"><span>⎋</span>Sortir</button>
   </nav>`;
+  S.dir = 0;
 }
 
 const cls = n => (n < 0 ? 'bad' : 'ok');
@@ -113,27 +120,38 @@ function expenseRows(list, withDel = true) {
 
 function viewHome() {
   const c = calc();
-  const past = !c.current;
+  const today = ymd(new Date());
+  const isToday = c.day === today;
   const pct = c.budget > 0 ? Math.min(100, Math.max(0, (c.spent / c.budget) * 100)) : 100;
-  const hero = past
-    ? `<div class="sub">Reste sur le mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div>${S.fx ? `<div class="sub">≈ ${other(c.remaining)}</div>` : ''}`
-    : `<div class="sub">Reste aujourd'hui</div><div class="big ${cls(c.todayLeft)}">${eur(c.todayLeft)}</div>
-       ${S.fx ? `<div class="sub">≈ ${other(c.todayLeft)}</div>` : ''}
-       <div class="sub">sur ${eur(c.dayAllow)} prévus · dépensé ${eur(c.spentToday)}</div>`;
+  const anim = S.dir ? (S.dir < 0 ? 'inL' : 'inR') : '';
+  const dayExp = S.expenses.filter(e => e.spent_on === c.day);
   return `${monthNav()}
-  <div class="card hero">${hero}</div>
+  <div class="daynav">
+    <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
+    <div><b>${dayTitle(c.day)}</b><small>${isToday ? dayLabel(c.day) + ' · ' : ''}glisse ← → pour changer de jour</small></div>
+    <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
+  </div>
+  <div class="${anim}">
+  <div class="card hero">
+    <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
+    <div class="big ${cls(c.availEnd)}">${eur(c.availEnd)}</div>
+    ${S.fx ? `<div class="sub">≈ ${other(c.availEnd)}</div>` : ''}
+    <div class="sub">report ${signed(c.carry)} · prévu ${signed(c.daily)} · dépensé ${eur(c.spentDay)}</div>
+  </div>
   ${S.fx ? `<p class="note" style="text-align:center;margin:-4px 0 12px">1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ¥ · taux du ${dayLabel(S.fx.date)}</p>` : ''}
-  ${past ? '' : `<div class="grid">
-    <div class="card"><div class="sub">Cette semaine</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div><div class="sub">sur ${eur(c.weekAllow)}</div></div>
-    <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.daysLeft} j restants</div></div>
-  </div>`}
+  <div class="grid">
+    <div class="card"><div class="sub">D'ici dimanche</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div><div class="sub">${eur(c.weekAllow)} prévus / semaine</div></div>
+    <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.current ? c.daysLeft + ' j restants' : 'mois terminé'}</div></div>
+  </div>
+  </div>
   <div class="card" style="margin-top:12px">
     <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(c.totalIncome)}</div></div>
     <div class="row"><div class="t"><small>Charges fixes</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
-    <div class="row"><div class="t"><small>Budget du mois</small></div><div class="a">${eur(c.budget)}</div></div>
+    <div class="row"><div class="t"><small>Budget du mois · ${eur(c.daily)} / jour</small></div><div class="a">${eur(c.budget)}</div></div>
     <div class="row"><div class="t"><small>Dépensé</small></div><div class="a">−${eur(c.spent)}</div></div>
     <div class="bar"><i style="width:${pct}%;background:${c.remaining < 0 ? 'var(--bad)' : 'var(--acc)'}"></i></div>
   </div>
+  <h2>${isToday ? "Dépenses d'aujourd'hui" : 'Dépenses du ' + dayLabel(c.day)}</h2><div class="card">${expenseRows(dayExp)}</div>
   <h2>Dépenses du mois</h2><div class="card">${expenseRows(S.expenses)}</div>
   <p class="note" style="text-align:center">${VERSION}</p>`;
 }
@@ -154,15 +172,41 @@ function viewFixed() {
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>`;
 }
 
+// Graphique : une barre par jour = solde disponible en fin de journée (vert au-dessus de 0, rouge en dessous).
+function chart(c) {
+  const W = 340, H = 170, top = 8, bot = 22, plotH = H - top - bot, n = c.nDays;
+  const vals = c.series.map(x => x.avail);
+  const pos = Math.max(0, ...vals), neg = Math.max(0, ...vals.map(v => -v));
+  const total = pos + neg || 1;
+  const y0 = top + plotH * (pos / total);
+  const bw = W / n;
+  const bars = c.series.map((x, i) => {
+    const h = Math.max(1.5, Math.abs(x.avail) / total * plotH);
+    const y = x.avail >= 0 ? y0 - h : y0;
+    return `<rect x="${(i * bw + bw * 0.15).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${Math.abs(x.avail) < 0.5 ? 'var(--line)' : x.avail >= 0 ? 'var(--ok)' : 'var(--bad)'}"/>
+      <rect data-bar="${x.date}" x="${(i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - bot}" fill="transparent"/>`;
+  }).join('');
+  const ticks = [...new Set([1, 5, 10, 15, 20, 25, n])].filter(d => d <= n)
+    .map(d => `<text x="${((d - 0.5) * bw).toFixed(1)}" y="${H - 6}" text-anchor="middle" style="font-size:10px;fill:var(--mute)">${d}</text>`).join('');
+  const last = c.series[c.series.length - 1];
+  return `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Solde disponible en fin de journée, jour par jour">
+      <line x1="0" x2="${W}" y1="${y0.toFixed(1)}" y2="${y0.toFixed(1)}" stroke="var(--line)" stroke-width="1"/>${bars}${ticks}</svg>
+    <p class="note" id="barinfo" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p>
+    <p class="note" style="text-align:center;margin:2px 0 0">Touche une barre pour voir le solde du jour.</p></div>`;
+}
+
 function viewRecap() {
-  if (!S.recap.length) return '<h1>Récapitulatif</h1><p class="note">Pas encore de données.</p>';
-  return `<h1>Récapitulatif</h1>` + S.recap.map(r => {
+  const c = calc();
+  const list = !S.recap.length ? '<p class="note">Pas encore de données.</p>' : S.recap.map(r => {
     const budget = r.income - r.fixed, left = budget - r.spent;
-    return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer">
+    return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer;${r.month === S.month ? 'outline:2px solid var(--acc)' : ''}">
       <div class="row" style="padding-top:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${r.n} dépense${r.n > 1 ? 's' : ''}</small></div>
       <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div>
       <div class="note">Budget ${eur(budget)} · dépensé ${eur(r.spent)} · charges ${eur(r.fixed)}</div></div>`;
-  }).join('') + '<p class="note">Touche un mois pour voir le détail.</p>';
+  }).join('') + '<p class="note">Touche un mois pour afficher son graphique.</p>';
+  return `${monthNav()}<h1>Récapitulatif</h1>
+  <h2>Solde en fin de journée</h2>${chart(c)}
+  <h2>Mois</h2>${list}`;
 }
 
 function renderLogin(msg = '') {
@@ -399,19 +443,27 @@ function lineForm(tbl, row = {}) {
 }
 
 /* ---------- Actions ---------- */
-async function refresh() { await load(); if (S.tab === 'recap') await loadRecap(); render(); }
+async function refresh() { syncToday(); await load(); if (S.tab === 'recap') await loadRecap(); render(); }
 
 document.addEventListener('click', async e => {
+  const bar = e.target.closest('[data-bar]');
+  if (bar && S.user) {
+    const x = calc().series.find(z => z.date === bar.dataset.bar);
+    if (x) document.getElementById('barinfo').innerHTML = `${dayLabel(x.date)} : <b class="${cls(x.avail)}">${signed(x.avail)}</b> en fin de journée · dépensé ${eur(x.spent)}`;
+    return;
+  }
   const t = e.target.closest('button,[data-openmonth]'); if (!t || !S.user) return;
   const d = t.dataset;
   if (d.tab) { S.tab = d.tab; if (d.tab === 'recap') await loadRecap(); return render(); }
   if (d.act === 'add') return pickAddType();
   if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'JPY' : 'EUR'); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
-  if (d.act === 'prev' || d.act === 'next') { S.month = shiftMonth(S.month, d.act === 'prev' ? -1 : 1); return refresh(); }
+  if (d.act === 'prev' || d.act === 'next') { S.month = shiftMonth(S.month, d.act === 'prev' ? -1 : 1); S.day = null; return refresh(); }
+  if (d.act === 'dprev') return go(-1);
+  if (d.act === 'dnext') return go(1);
   if (d.act === 'addfixed') return lineForm('fixed_expenses');
   if (d.act === 'addincome') return lineForm('income');
-  if (d.openmonth) { S.month = d.openmonth; S.tab = 'home'; return refresh(); }
+  if (d.openmonth) { S.month = d.openmonth; S.day = null; return refresh(); }
   if (d.delexp && confirm('Supprimer cette dépense ?')) { await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
   if (d.del) { const [tbl, id] = d.del.split(':'); if (confirm('Supprimer cette ligne ?')) { await sb.from(tbl).delete().eq('id', id); return refresh(); } return; }
   if (d.edit) { const [tbl, id] = d.edit.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return lineForm(tbl, row); }
@@ -440,6 +492,15 @@ sb.auth.onAuthStateChange((_ev, session) => {
     render();
   }, 0);
 });
+// Balayage : de gauche à droite = jour précédent, de droite à gauche = jour suivant.
+let tx = 0, ty = 0;
+$app.addEventListener('touchstart', e => { const t = e.changedTouches[0]; tx = t.clientX; ty = t.clientY; }, { passive: true });
+$app.addEventListener('touchend', e => {
+  if (S.tab !== 'home' || !S.user || document.getElementById('sheet')) return;
+  const t = e.changedTouches[0], dx = t.clientX - tx, dy = t.clientY - ty;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx > 0 ? -1 : 1);
+}, { passive: true });
+
 // Au retour dans l'app (ex : changement de jour), on recalcule.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
 // Mise à jour automatique : on vérifie à chaque lancement et on recharge dès qu'une nouvelle version prend la main.

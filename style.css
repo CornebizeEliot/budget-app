@@ -29,3 +29,9 @@ nav .plus{background:var(--acc);color:#fff;width:56px;height:56px;border-radius:
 #toast.show{opacity:1}
 .login{margin-top:12vh}.err{color:var(--bad);font-size:14px;min-height:20px}
 .note{color:var(--mute);font-size:13px}
+
+.daynav{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}
+.daynav div{text-align:center;line-height:1.2}.daynav b{display:block;font-size:17px;text-transform:capitalize}.daynav small{color:var(--mute);font-size:12px}
+.daynav button{background:#eef0f4;color:var(--acc);font-size:22px;width:44px;height:40px;padding:0}
+@keyframes inL{from{transform:translateX(-28px);opacity:.2}}@keyframes inR{from{transform:translateX(28px);opacity:.2}}
+.inL{animation:inL .2s ease-out}.inR{animation:inR .2s ease-out}
