@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v13';
+const VERSION = 'v14';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -46,10 +46,7 @@ const S = { day: null, dir: 0, lastToday: null, fx: null, user: null, tab: 'home
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
-// Nouveau mois : on recopie revenus + charges du dernier mois connu (ou le modèle de départ la toute 1re fois).
-const SEED_INCOME = [['Maman', 300], ['Papa', 280], ['BCS', 145]];
-const SEED_FIXED = [['SFR', 25], ['Sport', 43], ['Téléphone', 31], ['Charges', 11.5], ['Électricité', 43], ['Gaz', 8.5], ['Eau', 4.7]];
-
+// Nouveau mois : on recopie revenus + charges du dernier mois connu.
 async function ensureMonth(month) {
   const [{ data: i }, { data: f }] = await Promise.all([
     sb.from('income').select('id').eq('month', month).limit(1),
@@ -65,10 +62,8 @@ async function ensureMonth(month) {
     ]);
     if (pi?.length) await sb.from('income').insert(pi.map(r => ({ ...r, month })));
     if (pf?.length) await sb.from('fixed_expenses').insert(pf.map(r => ({ ...r, month })));
-  } else {
-    await sb.from('income').insert(SEED_INCOME.map(([label, amount]) => ({ label, amount, month })));
-    await sb.from('fixed_expenses').insert(SEED_FIXED.map(([label, amount]) => ({ label, amount, month })));
   }
+  // Nouveau compte : on part de zéro, chacun saisit ses propres revenus et charges.
 }
 
 async function load() {
@@ -156,6 +151,9 @@ function viewHome() {
     <div><b>${dayTitle(c.day)}</b><small>${isToday ? dayLabel(c.day) + ' · ' : ''}glisse ← → pour changer de jour</small></div>
     <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
   </div>
+  ${!S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
+    <p class="note" style="margin:6px 0 12px">Pour calculer ton budget du jour, ajoute d'abord tes revenus du mois et tes charges fixes (loyer, téléphone, abonnements…).</p>
+    <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
   <div class="${anim}">
   <div class="card hero">
     <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
