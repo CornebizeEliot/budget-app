@@ -1,16 +1,16 @@
 import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import { compute, ymd, monthKey, parse, pad } from './calc.js';
+import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v7';
+const VERSION = 'v8';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
 const yenX = n => { n = Math.round(Number(n) || 0); if (n === 0) n = 0; return `${n.toLocaleString('fr-FR')} ¥`; };
 // Devise d'affichage choisie (€ ou ¥), mémorisée sur le téléphone. Les montants restent stockés en euros.
 const curMode = () => (localStorage.getItem('cur') === 'JPY' && S.fx?.JPY ? 'JPY' : 'EUR');
-const eur = n => (curMode() === 'JPY' ? yenX(n * S.fx.JPY) : eurX(n));
-const other = n => (S.fx?.JPY ? (curMode() === 'JPY' ? eurX(n) : yenX(n * S.fx.JPY)) : '');
+const eur = n => { if (Math.abs(n) < 0.005) n = 0; return curMode() === 'JPY' ? yenX(n * S.fx.JPY) : eurX(n); };
+const other = n => { if (Math.abs(n) < 0.005) n = 0; return S.fx?.JPY ? (curMode() === 'JPY' ? eurX(n) : yenX(n * S.fx.JPY)) : ''; };
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
 const monthName = k => { const d = parse(k); return `${MOIS[d.getMonth()]} ${d.getFullYear()}`; };
@@ -40,8 +40,8 @@ async function ensureMonth(month) {
   if (prev?.length) {
     const pm = prev[0].month;
     const [{ data: pi }, { data: pf }] = await Promise.all([
-      sb.from('income').select('label,amount').eq('month', pm),
-      sb.from('fixed_expenses').select('label,amount').eq('month', pm),
+      sb.from('income').select('label,amount').eq('month', pm).is('ends_on', null),
+      sb.from('fixed_expenses').select('label,amount').eq('month', pm).is('ends_on', null),
     ]);
     if (pi?.length) await sb.from('income').insert(pi.map(r => ({ ...r, month })));
     if (pf?.length) await sb.from('fixed_expenses').insert(pf.map(r => ({ ...r, month })));
@@ -78,7 +78,7 @@ async function loadRecap() {
 }
 
 const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, S.expenses, S.day); S.day = c.day; return c; };
-const signed = n => (n < -0.004 ? '−' : '+') + eur(Math.abs(n));
+const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
 // Au changement de jour, on revient sur « aujourd'hui ».
 function syncToday() { const t = ymd(new Date()); if (S.lastToday && S.lastToday !== t) S.day = null; S.lastToday = t; }
@@ -137,6 +137,7 @@ function viewHome() {
     <div class="big ${cls(c.availEnd)}">${eur(c.availEnd)}</div>
     ${S.fx ? `<div class="sub">≈ ${other(c.availEnd)}</div>` : ''}
     <div class="sub">report ${signed(c.carry)} · prévu ${signed(c.daily)} · dépensé ${eur(c.spentDay)}</div>
+    ${isToday && c.availEnd < -0.004 ? '<div class="sub bad" style="margin-top:6px;font-weight:600">⚠️ Solde négatif : mieux vaut ne rien dépenser aujourd\'hui</div>' : ''}
   </div>
   ${S.fx ? `<p class="note" style="text-align:center;margin:-4px 0 12px">1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ¥ · taux du ${dayLabel(S.fx.date)}</p>` : ''}
   <div class="grid">
@@ -158,17 +159,18 @@ function viewHome() {
 
 function viewFixed() {
   const c = calc();
-  const rows = (list, tbl, fx) => list.map(r => `<div class="row">
-    <div class="t"><b>${esc(r.label)}</b></div><div class="a">${eur(r.amount)}</div>
+  const period = r => r.ends_on ? `jusqu'au ${dayLabel(addDaysStr(r.ends_on, -1))}` : r.starts_on ? `depuis le ${dayLabel(r.starts_on)}` : '';
+  const rows = (list, tbl, fx) => list.map(r => `<div class="row" style="${activeOn(r, c.day) ? '' : 'opacity:.5'}">
+    <div class="t"><b>${esc(r.label)}</b>${period(r) ? `<small>${period(r)}</small>` : ''}</div><div class="a">${eur(r.amount)}</div>
     ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}">Facture</button>` : ''}
     <button class="lnk" data-edit="${tbl}:${r.id}">Modifier</button>
     <button class="del" data-del="${tbl}:${r.id}">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
   return `${monthNav()}<h1>Charges fixes</h1>
-  <div class="card"><div class="sub note">Le budget jour/semaine se recalcule à chaque modification.</div>
+  <div class="card"><div class="sub note">Une modification ne vaut qu'à partir de la date choisie : les jours passés ne changent pas.</div>
   <div class="hero"><div class="big">${eur(c.budget)}</div><div class="sub">budget variable du mois</div></div></div>
-  <h2>Charges · ${eur(c.totalFixed)}</h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
+  <h2>Charges · ${eur(c.totalFixed)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
     <div class="btns" style="margin-top:10px"><button data-act="addfixed">+ Facture / charge</button></div></div>
-  <h2>Revenus · ${eur(c.totalIncome)}</h2><div class="card">${rows(S.income, 'income')}
+  <h2>Revenus · ${eur(c.totalIncome)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.income, 'income')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>`;
 }
 
@@ -397,12 +399,18 @@ async function handlePhoto(file) {
   } catch (e) { closeSheet(); expenseForm({ source: 'manual', note: `Photo non lue (${e.message}) : saisis la dépense à la main.` }); }
 }
 
-// Charges fixes / revenus
+// Charges fixes / revenus. Chaque changement s'applique « à partir d'une date » : le passé ne bouge pas.
+const defaultFrom = () => (S.month === thisMonth() ? ymd(new Date()) : S.month);
+const monthEndOf = () => { const m = parse(S.month); return ymd(new Date(m.getFullYear(), m.getMonth() + 1, 0)); };
+const dateField = (id, val, label) => `<label>${label}</label><input id="${id}" type="date" value="${val}" min="${S.month}" max="${monthEndOf()}">`;
+
 function lineForm(tbl, row = {}) {
   const isFixed = tbl === 'fixed_expenses';
   const el = sheet(`<h3>${row.id ? 'Modifier' : isFixed ? 'Nouvelle charge / facture' : 'Nouveau revenu'}</h3>
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
     <label>Montant (€)</label><input id="l-amount" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(row.amount ?? '')}">
+    ${dateField('l-from', defaultFrom(), row.id ? 'Nouveau montant à partir du' : 'À partir du')}
+    <p class="note" style="margin:-4px 0 10px">Les jours avant cette date ne changent pas.</p>
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
     <p class="err" id="l-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
@@ -428,17 +436,43 @@ function lineForm(tbl, row = {}) {
     input.onchange = null;
     const label = document.getElementById('l-label').value.trim();
     const amount = parseFloat(document.getElementById('l-amount').value.replace(',', '.'));
+    const from = document.getElementById('l-from').value || defaultFrom();
     if (!label || !(amount >= 0)) return (document.getElementById('l-err').textContent = 'Nom et montant requis.');
     e.target.disabled = true;
     let res;
-    if (row.id) res = await sb.from(tbl).update({ label, amount }).eq('id', row.id);
-    else {
-      const rec = { label, amount, month: S.month };
+    if (row.id) {
+      const own = row.starts_on || S.month;                       // début réel de cette ligne
+      if (Number(row.amount) === amount || from <= own) res = await sb.from(tbl).update({ label, amount }).eq('id', row.id);
+      else {                                                        // on clôt l'ancienne ligne et on en ouvre une nouvelle
+        res = await sb.from(tbl).update({ ends_on: from }).eq('id', row.id);
+        if (!res.error) res = await sb.from(tbl).insert({ label, amount, month: S.month, starts_on: from, ends_on: row.ends_on });
+      }
+    } else {
+      const rec = { label, amount, month: S.month, starts_on: from > S.month ? from : null };
       if (isFixed && blob) rec.receipt_path = await uploadReceipt(blob);
       res = await sb.from(tbl).insert(rec);
     }
     if (res.error) { e.target.disabled = false; return (document.getElementById('l-err').textContent = res.error.message); }
     closeSheet(); await refresh();
+  };
+}
+
+function deleteLine(tbl, row) {
+  const el = sheet(`<h3>Supprimer « ${esc(row.label)} »</h3>
+    ${dateField('d-from', defaultFrom(), 'Tu ne l\'as plus à partir du')}
+    <p class="note" style="margin:-4px 0 10px">Les jours avant cette date gardent ce montant. Pour l'effacer complètement, choisis le 1er du mois.</p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="ok">Supprimer</button></div>`);
+  el.onclick = async e => {
+    const a = e.target.dataset.a;
+    if (e.target === el || a === 'cancel') return closeSheet();
+    if (a !== 'ok') return;
+    const from = document.getElementById('d-from').value || defaultFrom();
+    e.target.disabled = true;
+    const res = from <= (row.starts_on || S.month)
+      ? await sb.from(tbl).delete().eq('id', row.id)
+      : await sb.from(tbl).update({ ends_on: from }).eq('id', row.id);
+    if (res.error) { e.target.disabled = false; return toast('Erreur : ' + res.error.message); }
+    closeSheet(); toast('Supprimé'); await refresh();
   };
 }
 
@@ -465,7 +499,7 @@ document.addEventListener('click', async e => {
   if (d.act === 'addincome') return lineForm('income');
   if (d.openmonth) { S.month = d.openmonth; S.day = null; return refresh(); }
   if (d.delexp && confirm('Supprimer cette dépense ?')) { await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
-  if (d.del) { const [tbl, id] = d.del.split(':'); if (confirm('Supprimer cette ligne ?')) { await sb.from(tbl).delete().eq('id', id); return refresh(); } return; }
+  if (d.del) { const [tbl, id] = d.del.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return row && deleteLine(tbl, row); }
   if (d.edit) { const [tbl, id] = d.edit.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return lineForm(tbl, row); }
   if (d.receipt) {
     const { data, error } = await sb.storage.from('receipts').createSignedUrl(d.receipt, 120);
