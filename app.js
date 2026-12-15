@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v17';
+const VERSION = 'v18';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -42,7 +42,7 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { day: null, dir: 0, lastToday: null, fx: null, user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
+const S = { day: null, dir: 0, lastToday: null, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -82,21 +82,24 @@ function hydrate() {
   } catch { return false; }
 }
 async function load() {
+  await flushQueue();
   const m = S.month, next = shiftMonth(m, 1);
   let [i, f, e] = await fetchMonth(m, next);
   // Mois courant vide : on recopie le mois précédent, puis on relit (rare ; évite 2 requêtes à chaque ouverture).
   if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e] = await fetchMonth(m, next); }
   const err = i.error || f.error || e.error;
-  if (err) return toast('Erreur de chargement : ' + err.message);
+  if (err) return isNet(err.message) ? undefined : toast('Erreur de chargement : ' + err.message);   // hors connexion : on garde les données en mémoire
   S.income = i.data; S.fixed = f.data; S.expenses = e.data;
   if (m === thisMonth()) saveCache();
 }
 
 async function loadRecap() {
+  const rk = 'r:' + S.user?.id;
   const [i, f, e] = await Promise.all([
     sb.from('income').select('month,amount,starts_on,ends_on'), sb.from('fixed_expenses').select('month,amount,starts_on,ends_on'),
     sb.from('expenses').select('spent_on,amount,off_budget'),
   ]);
+  if (i.error || f.error || e.error) { try { S.recap = JSON.parse(localStorage.getItem(rk) || '[]'); } catch {} return; }   // hors connexion : dernière version connue
   const by = {};
   const get = k => (by[k] ??= { month: k, inc: [], fix: [], exp: [], off: 0, n: 0 });
   (i.data || []).forEach(r => get(r.month).inc.push(r));
@@ -107,9 +110,34 @@ async function loadRecap() {
     const c = compute(x.month, today, x.inc, x.fix, x.exp);        // même calcul que l'accueil (charges datées)
     return { month: x.month, budget: c.budget, spent: c.spent, fixed: c.totalFixed, off: x.off, n: x.n };
   }).sort((a, b) => b.month.localeCompare(a.month));
+  try { localStorage.setItem(rk, JSON.stringify(S.recap)); } catch {}
 }
 
-const inBudget = () => S.expenses.filter(e => !e.off_budget);
+/* ---------- Hors connexion : les dépenses saisies sans réseau attendent sur le téléphone puis partent toutes seules ---------- */
+const isNet = m => !navigator.onLine || /fetch|network|load failed|timeout|abort/i.test(m || '');
+const qKey = () => 'q:' + S.user?.id;
+const getQ = () => { try { return JSON.parse(localStorage.getItem(qKey()) || '[]'); } catch { return []; } };
+const setQ = q => localStorage.setItem(qKey(), JSON.stringify(q));
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ (Math.random() * 16) >> c / 4).toString(16)));
+const pendingRows = () => getQ().filter(r => r.spent_on >= S.month && r.spent_on < shiftMonth(S.month, 1)).map(r => ({ ...r, _pending: true }));
+const allExp = () => [...pendingRows(), ...S.expenses].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
+let flushing = false;
+async function flushQueue() {
+  if (flushing || !S.user || !navigator.onLine || !getQ().length) return false;
+  flushing = true; let sent = 0;
+  try {
+    for (const r of getQ()) {
+      const { error } = await sb.from('expenses').insert(r);
+      if (error && error.code !== '23505') { if (!isNet(error.message)) toast('Dépense non envoyée : ' + error.message); break; }   // 23505 = déjà envoyée
+      setQ(getQ().filter(x => x.id !== r.id)); sent++;
+    }
+  } finally { flushing = false; }
+  if (sent) toast(sent > 1 ? sent + ' dépenses envoyées' : 'Dépense envoyée');
+  return sent > 0;
+}
+const statusChip = () => { const n = getQ().length; return !navigator.onLine || n ? `<p class="note" style="text-align:center;margin:-4px 0 10px">${!navigator.onLine ? 'Hors connexion' : ''}${!navigator.onLine && n ? ' · ' : ''}${n ? '⏳ ' + n + ' en attente d\'envoi' : ''}</p>` : ''; };
+
+const inBudget = () => allExp().filter(e => !e.off_budget);
 const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day); S.day = c.day; return c; };
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
@@ -145,7 +173,7 @@ function monthNav() {
 function expenseRows(list, withDel = true) {
   if (!list.length) return '<p class="note">Aucune dépense pour le moment.</p>';
   return list.map(e => `<div class="row" data-exp="${e.id}">
-    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.off_budget ? ' · hors budget (économies)' : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
+    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.off_budget ? ' · hors budget (économies)' : ''}${e._pending ? ' · ⏳ en attente' : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}">Ticket</button>` : ''}
     ${withDel ? `<button class="del" data-delexp="${e.id}">✕</button>` : ''}</div>`).join('');
@@ -157,13 +185,14 @@ function viewHome() {
   const isToday = c.day === today;
   const pct = c.budget > 0 ? Math.min(100, Math.max(0, (c.spent / c.budget) * 100)) : 100;
   const anim = S.dir ? (S.dir < 0 ? 'inL' : 'inR') : '';
-  const dayExp = S.expenses.filter(e => e.spent_on === c.day);
+  const dayExp = allExp().filter(e => e.spent_on === c.day);
   return `${monthNav()}
   <div class="daynav">
     <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
     <div><b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small></div>
     <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
   </div>
+  ${statusChip()}
   ${!S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
     <p class="note" style="margin:6px 0 12px">Ajoute d'abord tes revenus et tes charges fixes.</p>
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
@@ -185,11 +214,11 @@ function viewHome() {
     <div class="row"><div class="t"><small>Charges fixes</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
     <div class="row"><div class="t"><small>Budget du mois · ${eur(c.daily)} / jour</small></div><div class="a">${eur(c.budget)}</div></div>
     <div class="row"><div class="t"><small>Dépensé</small></div><div class="a">−${eur(c.spent)}</div></div>
-    ${S.expenses.some(e => e.off_budget) ? `<div class="row"><div class="t"><small>Hors budget (économies)</small></div><div class="a" style="color:var(--mute)">−${eur(S.expenses.filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0))}</div></div>` : ''}
+    ${allExp().some(e => e.off_budget) ? `<div class="row"><div class="t"><small>Hors budget (économies)</small></div><div class="a" style="color:var(--mute)">−${eur(allExp().filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0))}</div></div>` : ''}
     <div class="bar"><i style="width:${pct}%;background:${c.remaining < 0 ? 'var(--bad)' : 'var(--acc)'}"></i></div>
   </div>
   <h2>${isToday ? "Dépenses d'aujourd'hui" : 'Dépenses du ' + dayLabel(c.day)}</h2><div class="card">${expenseRows(dayExp)}</div>
-  <h2>Dépenses du mois</h2><div class="card">${expenseRows(S.expenses)}</div>
+  <h2>Dépenses du mois</h2><div class="card">${expenseRows(allExp())}</div>
   <p class="note" style="text-align:center">${VERSION}</p>`;
 }
 
@@ -284,7 +313,7 @@ async function loadSavings() {
     sb.from('savings_moves').select('*').order('moved_on', { ascending: false }).order('created_at', { ascending: false }),
     sb.from('expenses').select('id,spent_on,amount,label,bank').eq('off_budget', true),
   ]);
-  if (m.error || o.error) return toast('Erreur de chargement : ' + (m.error || o.error).message);
+  if (m.error || o.error) return isNet((m.error || o.error).message) ? undefined : toast('Erreur de chargement : ' + (m.error || o.error).message);
   S.sav = { moves: m.data, offs: o.data };
   if (S.month === thisMonth()) saveCache();
 }
@@ -299,7 +328,8 @@ function bankNames() {
 const bankList = () => [...bankNames().values()].sort((a, b) => a.localeCompare(b, 'fr'));
 
 function viewSavings() {
-  const { moves, offs } = S.sav;
+  const { moves } = S.sav;
+  const offs = [...S.sav.offs, ...getQ().filter(r => r.off_budget).map(r => ({ spent_on: r.spent_on, amount: r.amount, label: r.label, bank: r.bank }))];
   const names = bankNames();
   const added = moves.filter(x => x.amount > 0).reduce((t, x) => t + +x.amount, 0);
   const taken = -moves.filter(x => x.amount < 0).reduce((t, x) => t + +x.amount, 0);
@@ -498,7 +528,7 @@ const rateCache = {};
 async function loadFx() {
   try {
     const j = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=JPY,USD,CHF').then(r => r.json());
-    S.fx = { date: j.date, ...j.rates };
+    S.fx = { date: j.date, ...j.rates }; localStorage.setItem('fx', JSON.stringify(S.fx));
     if (S.user && S.loaded && S.tab === 'home' && !document.getElementById('sheet')) render();
   } catch { /* hors-ligne : on garde le dernier taux connu */ }
 }
@@ -551,18 +581,21 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     if (!lbl) return (err.textContent = 'La référence est obligatoire.');
     e.target.disabled = true;
     const spent_on = val('f-date') || ymd(new Date());
-    const rate = await rateToEur(cur, spent_on);
+    const rate = await rateToEur(cur, spent_on) || (S.fx?.[cur] ? 1 / S.fx[cur] : null);   // hors connexion : dernier taux connu
     if (!rate) { e.target.disabled = false; return (err.textContent = 'Taux de change indisponible, réessaie ou saisis en €.'); }
     const amt = Math.round(orig * rate * 100) / 100;
     if (!(amt > 0)) { e.target.disabled = false; return (err.textContent = 'Montant trop petit.'); }
-    const receipt_path = blob ? await uploadReceipt(blob) : null;
-    const { error } = await sb.from('expenses').insert({
-      amount: amt, label: lbl, store: val('f-store').trim() || null, spent_on, source, receipt_path,
+    const rec = {
+      id: uid(), amount: amt, label: lbl, store: val('f-store').trim() || null, spent_on, source,
       original_amount: cur === 'EUR' ? null : orig, original_currency: cur === 'EUR' ? null : cur,
       off_budget: document.getElementById('f-off').checked,
       bank: (document.getElementById('f-off').checked && document.getElementById('f-bank')?.value) || null,
-    });
-    if (error) { e.target.disabled = false; return (err.textContent = error.message); }
+    };
+    const queue = () => { setQ([...getQ(), { ...rec, receipt_path: null }]); closeSheet(); toast('Enregistrée hors connexion : elle partira dès que le réseau revient'); render(); };
+    if (!navigator.onLine) return queue();
+    rec.receipt_path = blob ? await uploadReceipt(blob) : null;
+    const { error } = await sb.from('expenses').insert(rec);
+    if (error) { if (isNet(error.message)) return queue(); e.target.disabled = false; return (err.textContent = error.message); }
     closeSheet(); toast('Dépense ajoutée'); await refresh();
   };
 }
@@ -690,7 +723,9 @@ document.addEventListener('click', async e => {
   if (d.act === 'addfixed') return lineForm('fixed_expenses');
   if (d.act === 'addincome') return lineForm('income');
   if (d.openmonth) { S.month = d.openmonth; S.day = null; return refresh(); }
-  if (d.delexp && confirm('Supprimer cette dépense ?')) { await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
+  if (d.delexp && confirm('Supprimer cette dépense ?')) {
+    if (getQ().some(x => x.id === d.delexp)) { setQ(getQ().filter(x => x.id !== d.delexp)); toast('Supprimée'); return render(); }
+    await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
   if (d.del) { const [tbl, id] = d.del.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return row && deleteLine(tbl, row); }
   if (d.edit) { const [tbl, id] = d.edit.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return lineForm(tbl, row); }
   if (d.receipt) {
@@ -733,6 +768,8 @@ $app.addEventListener('touchend', e => {
   if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx > 0 ? -1 : 1);
 }, { passive: true });
 
+window.addEventListener('online', () => { if (S.user) refresh(); });
+window.addEventListener('offline', () => { if (S.user && !document.getElementById('sheet')) render(); });
 // Au retour dans l'app (ex : changement de jour), on recalcule.
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
 // Mise à jour automatique : on vérifie à chaque lancement et on recharge dès qu'une nouvelle version prend la main.
