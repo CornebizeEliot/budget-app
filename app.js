@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v20';
+const VERSION = 'v21';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -15,6 +15,7 @@ const ICONS = {
   home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
   chart: '<path d="M5 20V11M12 20V4M19 20v-6"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   wallet: '<path d="M3 7a2 2 0 0 1 2-2h12v3"/><path d="M3 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
@@ -42,7 +43,7 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { day: null, dir: 0, lastToday: null, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], extras: [], showMonth: false, recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
+const S = { day: null, dir: 0, lastToday: null, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], extras: [], rules: [], showMonth: false, recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -71,26 +72,27 @@ const fetchMonth = (m, next) => Promise.all([
   sb.from('fixed_expenses').select('*').eq('month', m).order('created_at'),
   sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
   sb.from('extra_income').select('*').gte('received_on', m).lt('received_on', next).order('received_on', { ascending: false }),
+  sb.from('save_rules').select('*').order('starts_on'),
 ]);
 // Copie locale des dernières données : l'écran s'affiche tout de suite, puis se met à jour.
 const cacheKey = () => 'c:' + S.user?.id;
-function saveCache() { try { localStorage.setItem(cacheKey(), JSON.stringify({ m: S.month, income: S.income, fixed: S.fixed, expenses: S.expenses, extras: S.extras, sav: S.sav })); } catch {} }
+function saveCache() { try { localStorage.setItem(cacheKey(), JSON.stringify({ m: S.month, income: S.income, fixed: S.fixed, expenses: S.expenses, extras: S.extras, rules: S.rules, sav: S.sav })); } catch {} }
 function hydrate() {
   try {
     const c = JSON.parse(localStorage.getItem(cacheKey()) || 'null');
     if (!c || c.m !== S.month) return false;
-    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; S.extras = c.extras || []; if (c.sav) S.sav = c.sav; return true;
+    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; S.extras = c.extras || []; S.rules = c.rules || []; if (c.sav) S.sav = c.sav; return true;
   } catch { return false; }
 }
 async function load() {
   await flushQueue();
   const m = S.month, next = shiftMonth(m, 1);
-  let [i, f, e, x] = await fetchMonth(m, next);
+  let [i, f, e, x, rl] = await fetchMonth(m, next);
   // Mois courant vide : on recopie le mois précédent, puis on relit (rare ; évite 2 requêtes à chaque ouverture).
-  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e, x] = await fetchMonth(m, next); }
+  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e, x, rl] = await fetchMonth(m, next); }
   const err = i.error || f.error || e.error;
   if (err) return isNet(err.message) ? undefined : toast('Erreur de chargement : ' + err.message);   // hors connexion : on garde les données en mémoire
-  S.income = i.data; S.fixed = f.data; S.expenses = e.data; S.extras = x.error ? [] : x.data;
+  S.income = i.data; S.fixed = f.data; S.expenses = e.data; S.extras = x.error ? [] : x.data; S.rules = rl.error ? S.rules : rl.data;
   if (m === thisMonth()) saveCache();
 }
 
@@ -110,8 +112,8 @@ async function loadRecap() {
   (e.data || []).forEach(r => { const x = get(r.spent_on.slice(0, 7) + '-01'); x.n++; if (r.off_budget) x.off += +r.amount; else x.exp.push(r); });
   const today = ymd(new Date());
   S.recap = Object.values(by).map(x => {
-    const c = compute(x.month, today, x.inc, x.fix, x.exp, null, x.ext);        // même calcul que l'accueil (charges datées)
-    return { month: x.month, budget: c.budget, spent: c.spent, fixed: c.totalFixed, off: x.off, n: x.n };
+    const c = compute(x.month, today, x.inc, x.fix, x.exp, null, x.ext, S.rules);   // même calcul que l'accueil (charges datées)
+    return { month: x.month, budget: c.budget, spent: c.spent, fixed: c.totalFixed, off: x.off, n: x.n, saved: c.saved, swept: c.swept, end: c.series.at(-1)?.date || x.month };
   }).sort((a, b) => b.month.localeCompare(a.month));
   try { localStorage.setItem(rk, JSON.stringify(S.recap)); } catch {}
 }
@@ -141,7 +143,7 @@ async function flushQueue() {
 const statusChip = () => { const n = getQ().length; return !navigator.onLine || n ? `<p class="note" style="text-align:center;margin:-4px 0 10px">${!navigator.onLine ? 'Hors connexion' : ''}${!navigator.onLine && n ? ' · ' : ''}${n ? '⏳ ' + n + ' en attente d\'envoi' : ''}</p>` : ''; };
 
 const inBudget = () => allExp().filter(e => !e.off_budget);
-const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras); S.day = c.day; return c; };
+const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras, S.rules); S.day = c.day; return c; };
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
 // Au changement de jour, on revient sur « aujourd'hui ».
@@ -152,14 +154,15 @@ const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(y
 /* ---------- Rendu ---------- */
 function render() {
   if (!S.user) return renderLogin();
-  const body = { home: viewHome, fixed: viewFixed, recap: viewRecap, sav: viewSavings }[S.tab]();
+  const body = { home: viewHome, fixed: viewFixed, recap: viewRecap, sav: viewSavings, set: viewSettings }[S.tab]();
   $app.innerHTML = body + `
   <nav>
-    <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}">${ico('home')}Aujourd'hui</button>
+    <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}">${ico('home')}Accueil</button>
     <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}">${ico('receipt')}Charges</button>
     <button class="plus" data-act="add" aria-label="Ajouter">${ico('plus', 28)}</button>
     <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}">${ico('chart')}Récap</button>
-    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}">${ico('wallet')}Économies</button>
+    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}">${ico('wallet')}Épargne</button>
+    <button data-tab="set" class="${S.tab === 'set' ? 'on' : ''}">${ico('gear')}Réglages</button>
   </nav>`;
   S.dir = 0;
 }
@@ -235,13 +238,14 @@ function viewFixed() {
   <div class="card">
     <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(c.totalIncome)}</div></div>
     <div class="row"><div class="t"><small>Charges</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
+    ${c.saveMonth > 0.004 ? `<div class="row"><div class="t"><small>Épargne auto (${Math.round(c.pctDay * 100)} %)</small></div><div class="a">−${eur(c.saveMonth)}</div></div>` : ''}
     <div class="row" style="border:0"><div class="t"><b>Budget du mois</b><small>${eur(c.daily)} / jour</small></div><div class="a"><b>${eur(c.budget)}</b></div></div>
   </div>
   <h2>Revenus</h2><div class="card">${rows(S.income, 'income')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>
   <h2>Charges fixes</h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addfixed">+ Charge</button></div></div>
-  <p class="note" style="text-align:center;margin-top:24px"><button class="lnk" data-act="logout">Se déconnecter</button> · ${VERSION}</p>`;
+`;
 }
 
 // Axe vertical « propre » : graduations rondes, qui s'adaptent aux valeurs du mois (jamais plus large que nécessaire).
@@ -295,6 +299,73 @@ function viewRecap() {
   <h2>Mois</h2>${list}`;
 }
 
+function viewSettings() {
+  const today = ymd(new Date());
+  const pctRule = S.rules.find(r => r.kind === 'pct' && activeOn(r, today));
+  const sweep = S.rules.some(r => r.kind === 'sweep' && activeOn(r, today));
+  const pct = pctRule ? +pctRule.value : 0;
+  const inc = S.income.filter(r => activeOn(r, today)).reduce((t, r) => t + +r.amount, 0);
+  return `<h1>Réglages</h1>
+  <h2>Épargne automatique</h2>
+  <div class="card">
+    <label style="margin-top:0">Mettre de côté chaque mois : <b id="s-pct">${pct} %</b> <small id="s-pcte" style="color:var(--mute)">${inc ? '≈ ' + eur(inc * pct / 100) : ''}</small></label>
+    <input id="s-range" type="range" min="0" max="100" step="1" value="${pct}" style="width:100%;accent-color:var(--acc,#5b4bdb)">
+    <div id="s-pbank" style="display:${pct ? 'block' : 'none'}">${bankPicker(ruleBank('pct'))}</div>
+    <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:14px 0 4px">
+      <input type="checkbox" id="s-sweep" ${sweep ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Mettre le reste de chaque journée de côté</label>
+    <p class="note" style="margin:0 0 10px">Chaque soir, ce qui reste du jour part dans « ${SWEEP_POT} ».</p>
+    <div class="btns"><button data-act="saverules">Enregistrer</button></div>
+  </div>
+  <h2>Affichage</h2>
+  <div class="card"><div class="row" style="padding:0;border:0"><div class="t"><b>Monnaie</b></div>
+    <div class="seg" style="margin:0;width:130px"><button data-act="setcur" data-cur="EUR" class="${curMode() === 'EUR' ? 'on' : ''}">€</button><button data-act="setcur" data-cur="JPY" class="${curMode() === 'JPY' ? 'on' : ''}">¥</button></div></div></div>
+  <h2>Compte</h2>
+  <div class="card">
+    <div class="row" style="padding-top:0"><div class="t"><small>Connecté avec</small><b>${esc(S.user.email || '')}</b></div></div>
+    <div class="btns" style="flex-direction:column;margin-top:10px"><button class="sec" data-act="password">Changer le mot de passe</button><button class="sec" data-act="logout">Se déconnecter</button></div>
+  </div>
+  <p class="note" style="text-align:center">${VERSION}</p>`;
+}
+
+// Enregistre les règles d'épargne : effet à partir d'aujourd'hui, les jours passés ne bougent pas.
+async function saveRules() {
+  const today = ymd(new Date());
+  const pct = +document.getElementById('s-range').value;
+  const sweep = document.getElementById('s-sweep').checked;
+  const b = pct ? readBankPicker() : { bank: null };
+  if (b.err) return toast(b.err);
+  const apply = async (kind, value, bank) => {
+    const cur = S.rules.find(r => r.kind === kind && activeOn(r, today));
+    if (cur && +cur.value === value) return cur.bank === bank ? null : sb.from('save_rules').update({ bank }).eq('id', cur.id);
+    if (cur) {
+      const r = cur.starts_on >= today ? await sb.from('save_rules').delete().eq('id', cur.id) : await sb.from('save_rules').update({ ends_on: today }).eq('id', cur.id);
+      if (r.error) return r;
+    }
+    return value ? sb.from('save_rules').insert({ kind, value, bank, starts_on: today }) : null;
+  };
+  const r1 = await apply('pct', pct, b.bank), r2 = await apply('sweep', sweep ? 1 : 0, SWEEP_POT);
+  const err = r1?.error || r2?.error; if (err) return toast('Erreur : ' + err.message);
+  toast('Réglages enregistrés'); await refresh();
+}
+
+function passwordForm() {
+  const el = sheet(`<h3>Nouveau mot de passe</h3>
+    <input id="np" type="password" autocomplete="new-password" placeholder="8 caractères minimum">
+    <p class="err" id="np-err"></p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  el.onclick = async e => {
+    const a = e.target.dataset.a;
+    if (e.target === el || a === 'cancel') return closeSheet();
+    if (a !== 'save') return;
+    const pw = document.getElementById('np').value;
+    if (pw.length < 8) return (document.getElementById('np-err').textContent = '8 caractères minimum.');
+    e.target.disabled = true;
+    const { error } = await sb.auth.updateUser({ password: pw });
+    if (error) { e.target.disabled = false; return (document.getElementById('np-err').textContent = error.message); }
+    closeSheet(); toast('Mot de passe changé');
+  };
+}
+
 function renderLogin(msg = '') {
   $app.innerHTML = `<div class="login"><h1>💶 Budget</h1>
   <label>Email</label><input id="em" type="email" autocomplete="email">
@@ -319,14 +390,26 @@ async function loadSavings() {
   ]);
   if (m.error || o.error) return isNet((m.error || o.error).message) ? undefined : toast('Erreur de chargement : ' + (m.error || o.error).message);
   S.sav = { moves: m.data, offs: o.data };
+  if (S.rules.length) await loadRecap();          // l'épargne automatique se calcule mois par mois
   if (S.month === thisMonth()) saveCache();
 }
 
 const bankKey = b => String(b || '').trim().toLowerCase();
+const SWEEP_POT = 'Restes du quotidien';
+const ruleBank = kind => (S.rules.filter(r => r.kind === kind).at(-1)?.bank || '').trim();
+// Épargne automatique (calculée, pas saisie) : une ligne par mois pour le %, une pour les restes des journées.
+function autoLines() {
+  if (!S.rules.length) return [];
+  const pb = ruleBank('pct'), sb_ = ruleBank('sweep') || SWEEP_POT;
+  return S.recap.flatMap(r => [
+    r.saved > 0.004 && { date: r.end, label: 'Épargne auto · ' + monthName(r.month).split(' ')[0], amount: r.saved, auto: true, at: '', key: bankKey(pb), kind: 'auto' },
+    r.swept > 0.004 && { date: r.end, label: 'Restes des journées · ' + monthName(r.month).split(' ')[0], amount: r.swept, auto: true, at: '', key: bankKey(sb_), kind: 'auto' },
+  ].filter(Boolean));
+}
 // Banques déjà utilisées (casse du dernier usage), pour les proposer dans les listes.
 function bankNames() {
   const m = new Map();
-  [...S.sav.moves, ...S.sav.offs].forEach(x => { const k = bankKey(x.bank); if (k && !m.has(k)) m.set(k, String(x.bank).trim()); });
+  [...S.sav.moves, ...S.sav.offs, ...S.rules].forEach(x => { const k = bankKey(x.bank); if (k && !m.has(k)) m.set(k, String(x.bank).trim()); });
   return m;
 }
 const bankList = () => [...bankNames().values()].sort((a, b) => a.localeCompare(b, 'fr'));
@@ -338,11 +421,12 @@ function viewSavings() {
   const added = moves.filter(x => x.amount > 0).reduce((t, x) => t + +x.amount, 0);
   const taken = -moves.filter(x => x.amount < 0).reduce((t, x) => t + +x.amount, 0);
   const auto = offs.reduce((t, x) => t + +x.amount, 0);          // dépenses « hors budget » = retraits automatiques
-  const total = added - taken - auto;
+  const total = added - taken - auto + autoLines().reduce((t, l) => t + l.amount, 0);
 
   const all = [
     ...moves.map(x => ({ id: x.id, date: x.moved_on, label: x.label, amount: +x.amount, auto: false, at: x.created_at, key: bankKey(x.bank) })),
     ...offs.map(x => ({ date: x.spent_on, label: x.label, amount: -x.amount, auto: true, at: '', key: bankKey(x.bank) })),
+    ...autoLines(),
   ].sort((a, b) => b.date.localeCompare(a.date) || b.at.localeCompare(a.at));
 
   // Solde par banque
@@ -350,13 +434,14 @@ function viewSavings() {
   all.forEach(l => bal.set(l.key, (bal.get(l.key) || 0) + l.amount));
   const keys = [...names.keys()].sort((a, b) => names.get(a).localeCompare(names.get(b), 'fr'));
   if (bal.has('')) keys.push('');
+  for (let n = keys.length - 1; n >= 0; n--) if (Math.abs(bal.get(keys[n]) || 0) < 0.005 && S.bankFilter !== keys[n]) keys.splice(n, 1);   // banques vides masquées
   const f = S.bankFilter;                                          // null = tout, sinon clé de banque ('' = non précisée)
   const bankRows = keys.map(k => `<div class="row" data-bank="${esc(k === '' ? '__none__' : k)}" style="cursor:pointer;${f === k ? 'background:#eef0ff;border-radius:10px;padding-left:8px;padding-right:8px' : ''}">
     <div class="t"><b style="display:flex;align-items:center;gap:8px"><span style="color:var(--acc);display:flex">${ico('bank', 18)}</span>${k === '' ? 'Non précisée' : esc(names.get(k))}</b></div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
 
   const shown = f === null ? all : all.filter(l => l.key === f);
   const rows = shown.map(l => `<div class="row" ${l.auto ? '' : `data-editbank="${l.id}" style="cursor:pointer"`}>
-    <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key && keys.length > 1 ? ' · ' + esc(names.get(l.key)) : ''}${l.auto ? ' · hors budget' : ''}</small></div>
+    <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key && keys.length > 1 ? ' · ' + esc(names.get(l.key)) : ''}${l.kind === 'auto' ? ' · automatique' : l.auto ? ' · hors budget' : ''}</small></div>
     <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
     ${l.auto ? '' : `<button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
   return `<div class="months"><h1 style="margin:0">Économies</h1>
@@ -768,6 +853,9 @@ document.addEventListener('click', async e => {
   }
   if (d.bank !== undefined) { const k = d.bank === '__none__' ? '' : d.bank; S.bankFilter = S.bankFilter === k ? null : k; return render(); }
   if (d.act === 'bankclear') { S.bankFilter = null; return render(); }
+  if (d.act === 'saverules') return saveRules();
+  if (d.act === 'setcur') { localStorage.setItem('cur', d.cur); return render(); }
+  if (d.act === 'password') return passwordForm();
   if (d.act === 'togglemonth') { S.showMonth = !S.showMonth; return render(); }
   if (d.act === 'today') { S.month = thisMonth(); S.day = null; return refresh(); }
   if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée des économies.')) {
@@ -824,6 +912,13 @@ sb.auth.onAuthStateChange((_ev, session) => {
     for (const k of Object.keys(localStorage)) if (k.startsWith('c:')) localStorage.removeItem(k);
     render();
   }, 0);
+});
+document.addEventListener('input', e => {
+  if (e.target.id !== 's-range') return;
+  const p = +e.target.value, inc = S.income.filter(r => activeOn(r, ymd(new Date()))).reduce((t, r) => t + +r.amount, 0);
+  document.getElementById('s-pct').textContent = p + ' %';
+  document.getElementById('s-pcte').textContent = inc ? '≈ ' + eur(inc * p / 100) : '';
+  document.getElementById('s-pbank').style.display = p ? 'block' : 'none';
 });
 // Balayage : de gauche à droite = jour précédent, de droite à gauche = jour suivant.
 let tx = 0, ty = 0;

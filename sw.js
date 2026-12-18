@@ -1,4 +1,4 @@
-const C = 'budget-v20';
+const C = 'budget-v21';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'calc.js', 'vendor/supabase.js', 'style.css', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => {
   e.waitUntil((async () => {

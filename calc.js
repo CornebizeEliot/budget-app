@@ -12,50 +12,54 @@ export const activeOn = (row, d) => (!row.starts_on || row.starts_on <= d) && (!
 
 /**
  * Modèle « solde cumulé » : chaque jour ajoute sa limite journalière au solde.
- * La limite d'un jour = (revenus − charges applicables CE jour-là) / nombre de jours du mois.
- * Modifier ou supprimer une charge à partir d'une date ne change donc JAMAIS les jours déjà passés.
- * Solde du jour = somme des limites jusqu'à ce jour − tout ce qui a été dépensé jusqu'à ce jour.
+ * La limite d'un jour = (revenus − charges − épargne automatique applicables CE jour-là) / nombre de jours du mois.
+ * Modifier ou supprimer une charge (ou une règle d'épargne) à partir d'une date ne change donc JAMAIS les jours déjà passés.
+ * Solde du jour = solde reporté + limite du jour + rentrées du jour − dépenses du jour.
+ * Règle « sweep » : à la fin de chaque journée terminée, un solde positif part dans les économies (le report repart de 0).
  *
  * month: "YYYY-MM-01", today: "YYYY-MM-DD", income/fixed: [{amount, starts_on?, ends_on?}],
  * expenses: [{spent_on, amount}], extras: rentrées exceptionnelles [{received_on, amount}] ajoutées au solde le jour reçu,
- * sel: jour affiché (par défaut aujourd'hui, ou le dernier jour d'un mois passé).
+ * rules: [{kind: 'pct'|'sweep', value, starts_on, ends_on}], sel: jour affiché (par défaut aujourd'hui, ou le dernier jour d'un mois passé).
  */
-export function compute(month, today, income, fixed, expenses, sel, extras = []) {
+export function compute(month, today, income, fixed, expenses, sel, extras = [], rules = []) {
   const m = parse(month);
   const monthEnd = ymd(new Date(m.getFullYear(), m.getMonth() + 1, 0));
   const nDays = daysBetween(month, monthEnd) + 1;
   const idx = d => daysBetween(month, d) + 1;
-
-  // Limite de chaque jour et cumul (cum[i] = somme des limites des i premiers jours).
-  const dailyArr = [0], cum = [0];
-  for (let i = 1; i <= nDays; i++) {
-    const d = addDays(month, i - 1);
-    const dl = (sum(income.filter(r => activeOn(r, d))) - sum(fixed.filter(r => activeOn(r, d)))) / nDays;
-    dailyArr[i] = dl; cum[i] = cum[i - 1] + dl;
-  }
-  const gThrough = d => sum(extras.filter(x => x.received_on <= d));
-  const gBefore = d => sum(extras.filter(x => x.received_on < d));
-  const extraTotal = sum(extras);
-  const budget = cum[nDays] + extraTotal;
-  const spent = sum(expenses);
-  const remaining = budget - spent;
+  const pctOn = d => { const r = rules.find(x => x.kind === 'pct' && activeOn(x, d)); return r ? Number(r.value) / 100 : 0; };
+  const sweepOn = d => rules.some(x => x.kind === 'sweep' && activeOn(x, d));
+  const on = d => sum(expenses.filter(e => e.spent_on === d));
+  const gOn = d => sum(extras.filter(x => x.received_on === d));
 
   const current = today >= month && today <= monthEnd;
   const lastDay = current ? today : (today < month ? month : monthEnd); // dernier jour consultable
-  const through = d => sum(expenses.filter(e => e.spent_on <= d));
-  const before = d => sum(expenses.filter(e => e.spent_on < d));
-  const on = d => sum(expenses.filter(e => e.spent_on === d));
 
-  // Solde de fin de journée pour chaque jour déjà vécu (sert au graphique).
+  // Jour par jour : limite, part épargnée, solde avant / après mise de côté du reste.
+  const dates = [null], dailyArr = [0], saveArr = [0], net = [0], pre = [0], post = [0], swept = [0];
+  for (let i = 1; i <= nDays; i++) {
+    const d = addDays(month, i - 1), inc = sum(income.filter(r => activeOn(r, d)));
+    saveArr[i] = pctOn(d) * inc / nDays;
+    dailyArr[i] = (inc - sum(fixed.filter(r => activeOn(r, d)))) / nDays - saveArr[i];
+    net[i] = dailyArr[i] + gOn(d) - on(d);
+    pre[i] = post[i - 1] + net[i];
+    swept[i] = d < today && sweepOn(d) && pre[i] > 0 ? pre[i] : 0;    // seulement les journées terminées
+    post[i] = pre[i] - swept[i];
+    dates[i] = d;
+  }
+  const range = (a, b, arr) => { let t = 0; for (let k = a; k <= b; k++) t += arr[k]; return t; };
+  const extraTotal = sum(extras);
+  const budget = range(1, nDays, dailyArr) + extraTotal;
+  const spent = sum(expenses);
+
   const series = [];
-  for (let i = 1, d = month; d <= lastDay; i++, d = addDays(d, 1)) series.push({ date: d, avail: cum[i] + gThrough(d) - through(d), spent: on(d) });
+  for (let i = 1; i <= idx(lastDay); i++) series.push({ date: dates[i], avail: pre[i], spent: on(dates[i]), swept: swept[i] });
 
   const day = sel && sel >= month && sel <= lastDay ? sel : lastDay;
   const i = idx(day);
-  const carry = cum[i - 1] + gBefore(day) - before(day);                       // solde reporté des jours précédents
-  const spentDay = on(day);
-  const gainDay = gThrough(day) - gBefore(day);
-  const availEnd = carry + dailyArr[i] + gainDay - spentDay;              // solde à la fin de ce jour
+  const carry = post[i - 1];                                    // solde reporté des jours précédents
+  const spentDay = on(day), gainDay = gOn(day);
+  const availEnd = pre[i];                                      // solde à la fin de ce jour
+  const remaining = availEnd + range(i + 1, nDays, net);        // reste du mois à partir de ce jour
   const nextDay = d => (d < lastDay ? addDays(d, 1) : null);
   const prevDay = d => (d > month ? addDays(d, -1) : null);
 
@@ -64,8 +68,8 @@ export function compute(month, today, income, fixed, expenses, sel, extras = [])
   const mon = addDays(day, -dow), sun = addDays(mon, 6);
   const ws = mon < month ? month : mon, we = sun > monthEnd ? monthEnd : sun;
   const weekDays = daysBetween(ws, we) + 1;
-  const weekLeft = cum[idx(we)] + gThrough(we) - through(day);                 // disponible d'ici dimanche
-  const weekAllow = cum[idx(we)] - cum[idx(ws) - 1] + gThrough(we) - gBefore(ws);
+  const weekLeft = availEnd + range(i + 1, idx(we), net);       // disponible d'ici dimanche
+  const weekAllow = range(idx(ws), idx(we), dailyArr) + sum(extras.filter(x => x.received_on >= ws && x.received_on <= we));
 
   return {
     // revenus / charges applicables le jour affiché
@@ -74,5 +78,7 @@ export function compute(month, today, income, fixed, expenses, sel, extras = [])
     day, carry, spentDay, gainDay, extraTotal, availEnd, prev: prevDay(day), next: nextDay(day),
     daysLeft: current ? daysBetween(today, monthEnd) + 1 : 0,
     weekLeft, weekAllow, weekDays,
+    // épargne automatique : % des revenus (prévu sur le mois / déjà mis de côté) et restes des journées mis de côté
+    pctDay: pctOn(day), saveMonth: range(1, nDays, saveArr), saved: range(1, idx(lastDay), saveArr), swept: range(1, nDays, swept),
   };
 }
