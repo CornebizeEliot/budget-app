@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v19';
+const VERSION = 'v20';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -531,9 +531,9 @@ function extraForm() {
   const el = sheet(`<h3>Rentrée d'argent</h3>
     <label>Montant reçu (€)</label><input id="x-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00">
     <label>D'où vient cet argent ? *</label><input id="x-label" placeholder="ex : anniversaire, remboursement, prime">
-    <label>Combien tu mets de côté ?</label>
-    <div class="seg" id="x-seg"><button data-p="0" class="on">Rien</button><button data-p="50">La moitié</button><button data-p="100">Tout</button></div>
-    <input id="x-saved" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00">
+    <label>Part mise de côté : <b id="x-pct">0 %</b></label>
+    <input id="x-range" type="range" min="0" max="100" step="1" value="0" style="width:100%;accent-color:var(--acc,#5b4bdb);margin:4px 0 8px">
+    <input id="x-saved" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="ou un montant en €">
     <p class="note" id="x-split" style="margin:-4px 0 10px"></p>
     <div id="x-bank" style="display:none">${bankPicker((S.sav.moves[0]?.bank || '').trim())}</div>
     <label>Date</label><input id="x-date" type="date" value="${ymd(new Date())}">
@@ -546,13 +546,16 @@ function extraForm() {
     $('x-split').textContent = t > 0 ? `${eur(t - sv)} dans ton budget · ${eur(sv)} dans tes économies` : '';
     $('x-bank').style.display = sv > 0 ? 'block' : 'none';
   };
-  const seg = p => { const t = num($('x-amount').value) || 0; $('x-saved').value = p ? String(Math.round(t * p) / 100).replace('.', ',') : '';
-    $('x-seg').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.p === p * 1)); upd(); };
-  let pct = 0;
-  $('x-amount').addEventListener('input', () => { if (pct) seg(pct); else upd(); });
-  $('x-saved').addEventListener('input', () => { pct = -1; $('x-seg').querySelectorAll('button').forEach(b => b.classList.remove('on')); upd(); });
+  // Curseur (pourcentage) et montant restent liés : modifier l'un met l'autre à jour.
+  const fromPct = () => { const t = num($('x-amount').value) || 0, p = +$('x-range').value;
+    $('x-pct').textContent = p + ' %'; $('x-saved').value = t > 0 && p ? String(Math.round(t * p) / 100).replace('.', ',') : ''; upd(); };
+  $('x-range').addEventListener('input', fromPct);
+  $('x-amount').addEventListener('input', fromPct);
+  $('x-saved').addEventListener('input', () => {
+    const t = num($('x-amount').value) || 0, sv = num($('x-saved').value) || 0, p = t > 0 ? Math.min(100, Math.round(sv / t * 100)) : 0;
+    $('x-range').value = p; $('x-pct').textContent = p + ' %'; upd();
+  });
   el.onclick = async e => {
-    if (e.target.dataset.p !== undefined) { pct = +e.target.dataset.p; return seg(pct); }
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
     if (a !== 'save') return;
