@@ -45,3 +45,7 @@ nav .plus{display:flex;align-items:center;justify-content:center}
 .updbox .bar{height:8px;border-radius:99px;background:#e3e5ea;overflow:hidden}
 .updbox .bar i{display:block;height:100%;background:var(--acc,#5b4bdb);border-radius:99px;transition:width .25s}
 .updbox small{display:block;margin-top:12px;color:#6b7280}
+
+.curbtn{position:absolute;top:10px;right:10px;padding:4px 10px;font-size:13px;border-radius:99px;background:var(--bg,#f1f2f5);color:var(--acc,#5b4bdb);border:0}
+.seg{display:flex;gap:6px;margin-bottom:8px}.seg button{flex:1;padding:8px 0;font-size:14px;background:#eef0f4;color:#333;border:0;border-radius:10px}
+.seg button.on{background:var(--acc,#5b4bdb);color:#fff}

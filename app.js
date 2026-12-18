@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v18';
+const VERSION = 'v19';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -42,7 +42,7 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { day: null, dir: 0, lastToday: null, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
+const S = { day: null, dir: 0, lastToday: null, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], extras: [], showMonth: false, recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -70,44 +70,47 @@ const fetchMonth = (m, next) => Promise.all([
   sb.from('income').select('*').eq('month', m).order('created_at'),
   sb.from('fixed_expenses').select('*').eq('month', m).order('created_at'),
   sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
+  sb.from('extra_income').select('*').gte('received_on', m).lt('received_on', next).order('received_on', { ascending: false }),
 ]);
 // Copie locale des dernières données : l'écran s'affiche tout de suite, puis se met à jour.
 const cacheKey = () => 'c:' + S.user?.id;
-function saveCache() { try { localStorage.setItem(cacheKey(), JSON.stringify({ m: S.month, income: S.income, fixed: S.fixed, expenses: S.expenses, sav: S.sav })); } catch {} }
+function saveCache() { try { localStorage.setItem(cacheKey(), JSON.stringify({ m: S.month, income: S.income, fixed: S.fixed, expenses: S.expenses, extras: S.extras, sav: S.sav })); } catch {} }
 function hydrate() {
   try {
     const c = JSON.parse(localStorage.getItem(cacheKey()) || 'null');
     if (!c || c.m !== S.month) return false;
-    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; if (c.sav) S.sav = c.sav; return true;
+    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; S.extras = c.extras || []; if (c.sav) S.sav = c.sav; return true;
   } catch { return false; }
 }
 async function load() {
   await flushQueue();
   const m = S.month, next = shiftMonth(m, 1);
-  let [i, f, e] = await fetchMonth(m, next);
+  let [i, f, e, x] = await fetchMonth(m, next);
   // Mois courant vide : on recopie le mois précédent, puis on relit (rare ; évite 2 requêtes à chaque ouverture).
-  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e] = await fetchMonth(m, next); }
+  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e, x] = await fetchMonth(m, next); }
   const err = i.error || f.error || e.error;
   if (err) return isNet(err.message) ? undefined : toast('Erreur de chargement : ' + err.message);   // hors connexion : on garde les données en mémoire
-  S.income = i.data; S.fixed = f.data; S.expenses = e.data;
+  S.income = i.data; S.fixed = f.data; S.expenses = e.data; S.extras = x.error ? [] : x.data;
   if (m === thisMonth()) saveCache();
 }
 
 async function loadRecap() {
   const rk = 'r:' + S.user?.id;
-  const [i, f, e] = await Promise.all([
+  const [i, f, e, x] = await Promise.all([
     sb.from('income').select('month,amount,starts_on,ends_on'), sb.from('fixed_expenses').select('month,amount,starts_on,ends_on'),
     sb.from('expenses').select('spent_on,amount,off_budget'),
+    sb.from('extra_income').select('received_on,amount'),
   ]);
   if (i.error || f.error || e.error) { try { S.recap = JSON.parse(localStorage.getItem(rk) || '[]'); } catch {} return; }   // hors connexion : dernière version connue
   const by = {};
-  const get = k => (by[k] ??= { month: k, inc: [], fix: [], exp: [], off: 0, n: 0 });
+  const get = k => (by[k] ??= { month: k, inc: [], fix: [], exp: [], ext: [], off: 0, n: 0 });
+  (x.data || []).forEach(r => get(r.received_on.slice(0, 7) + '-01').ext.push(r));
   (i.data || []).forEach(r => get(r.month).inc.push(r));
   (f.data || []).forEach(r => get(r.month).fix.push(r));
   (e.data || []).forEach(r => { const x = get(r.spent_on.slice(0, 7) + '-01'); x.n++; if (r.off_budget) x.off += +r.amount; else x.exp.push(r); });
   const today = ymd(new Date());
   S.recap = Object.values(by).map(x => {
-    const c = compute(x.month, today, x.inc, x.fix, x.exp);        // même calcul que l'accueil (charges datées)
+    const c = compute(x.month, today, x.inc, x.fix, x.exp, null, x.ext);        // même calcul que l'accueil (charges datées)
     return { month: x.month, budget: c.budget, spent: c.spent, fixed: c.totalFixed, off: x.off, n: x.n };
   }).sort((a, b) => b.month.localeCompare(a.month));
   try { localStorage.setItem(rk, JSON.stringify(S.recap)); } catch {}
@@ -138,7 +141,7 @@ async function flushQueue() {
 const statusChip = () => { const n = getQ().length; return !navigator.onLine || n ? `<p class="note" style="text-align:center;margin:-4px 0 10px">${!navigator.onLine ? 'Hors connexion' : ''}${!navigator.onLine && n ? ' · ' : ''}${n ? '⏳ ' + n + ' en attente d\'envoi' : ''}</p>` : ''; };
 
 const inBudget = () => allExp().filter(e => !e.off_budget);
-const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day); S.day = c.day; return c; };
+const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras); S.day = c.day; return c; };
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
 // Au changement de jour, on revient sur « aujourd'hui ».
@@ -170,24 +173,30 @@ function monthNav() {
   <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>`;
 }
 
-function expenseRows(list, withDel = true) {
-  if (!list.length) return '<p class="note">Aucune dépense pour le moment.</p>';
-  return list.map(e => `<div class="row" data-exp="${e.id}">
-    <div class="t"><b>${esc(e.label)}</b><small>${dayLabel(e.spent_on)}${e.store ? ' · ' + esc(e.store) : ''}${e.off_budget ? ' · hors budget (économies)' : ''}${e._pending ? ' · ⏳ en attente' : ''}${e.source === 'ticket' ? ' · 🧾' : ''}${e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') ? ` · ${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}` : ''}</small></div>
+const allItems = () => [...S.extras.map(x => ({ ...x, _extra: true, spent_on: x.received_on })), ...allExp()].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
+function expenseRows(list, showDate = true) {
+  if (!list.length) return '<p class="note">Rien pour le moment.</p>';
+  return list.map(e => {
+    if (e._extra) return `<div class="row">
+    <div class="t"><b>${esc(e.label)}</b><small>${showDate ? dayLabel(e.spent_on) + ' · ' : ''}rentrée${+e.saved ? ` · ${eur(+e.saved)} mis de côté` : ''}</small></div>
+    <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}">✕</button></div>`;
+    const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && '⏳ en attente',
+      e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
+    return `<div class="row" data-exp="${e.id}">
+    <div class="t"><b>${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
-    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}">Ticket</button>` : ''}
-    ${withDel ? `<button class="del" data-delexp="${e.id}">✕</button>` : ''}</div>`).join('');
+    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">🧾</button>` : ''}
+    <button class="del" data-delexp="${e.id}">✕</button></div>`;
+  }).join('');
 }
 
 function viewHome() {
   const c = calc();
-  const today = ymd(new Date());
-  const isToday = c.day === today;
-  const pct = c.budget > 0 ? Math.min(100, Math.max(0, (c.spent / c.budget) * 100)) : 100;
+  const isToday = c.day === ymd(new Date());
   const anim = S.dir ? (S.dir < 0 ? 'inL' : 'inR') : '';
-  const dayExp = allExp().filter(e => e.spent_on === c.day);
-  return `${monthNav()}
-  <div class="daynav">
+  const items = allItems(), dayItems = items.filter(e => e.spent_on === c.day);
+  const detail = [`report ${signed(c.carry)}`, `prévu ${signed(c.daily)}`, c.gainDay ? `reçu ${signed(c.gainDay)}` : '', `dépensé ${eur(c.spentDay)}`].filter(Boolean).join(' · ');
+  return `<div class="daynav">
     <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
     <div><b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small></div>
     <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
@@ -197,46 +206,42 @@ function viewHome() {
     <p class="note" style="margin:6px 0 12px">Ajoute d'abord tes revenus et tes charges fixes.</p>
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
   <div class="${anim}">
-  <div class="card hero">
+  <div class="card hero" style="position:relative">
+    <button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button>
     <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
     <div class="big ${cls(c.availEnd)}">${eur(c.availEnd)}</div>
-    ${S.fx ? `<div class="sub">≈ ${other(c.availEnd)}</div>` : ''}
-    <div class="sub">report ${signed(c.carry)} · prévu ${signed(c.daily)} · dépensé ${eur(c.spentDay)}</div>
+    ${S.fx ? `<div class="sub">≈ ${other(c.availEnd)} · 1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ¥</div>` : ''}
+    <div class="sub">${detail}</div>
   </div>
-  ${S.fx ? `<p class="note" style="text-align:center;margin:-4px 0 12px">1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ¥ · taux du ${dayLabel(S.fx.date)}</p>` : ''}
   <div class="grid">
-    <div class="card"><div class="sub">D'ici dimanche</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div><div class="sub">${eur(c.weekAllow)} prévus / semaine</div></div>
+    <div class="card"><div class="sub">D'ici dimanche</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div></div>
     <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.current ? c.daysLeft + ' j restants' : 'mois terminé'}</div></div>
   </div>
   </div>
-  <div class="card" style="margin-top:12px">
-    <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(c.totalIncome)}</div></div>
-    <div class="row"><div class="t"><small>Charges fixes</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
-    <div class="row"><div class="t"><small>Budget du mois · ${eur(c.daily)} / jour</small></div><div class="a">${eur(c.budget)}</div></div>
-    <div class="row"><div class="t"><small>Dépensé</small></div><div class="a">−${eur(c.spent)}</div></div>
-    ${allExp().some(e => e.off_budget) ? `<div class="row"><div class="t"><small>Hors budget (économies)</small></div><div class="a" style="color:var(--mute)">−${eur(allExp().filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0))}</div></div>` : ''}
-    <div class="bar"><i style="width:${pct}%;background:${c.remaining < 0 ? 'var(--bad)' : 'var(--acc)'}"></i></div>
-  </div>
-  <h2>${isToday ? "Dépenses d'aujourd'hui" : 'Dépenses du ' + dayLabel(c.day)}</h2><div class="card">${expenseRows(dayExp)}</div>
-  <h2>Dépenses du mois</h2><div class="card">${expenseRows(allExp())}</div>
-  <p class="note" style="text-align:center">${VERSION}</p>`;
+  ${S.month !== thisMonth() ? `<div class="btns"><button class="sec" data-act="today">Revenir à aujourd'hui</button></div>` : ''}
+  <h2>${isToday ? "Aujourd'hui" : dayLabel(c.day)}</h2><div class="card">${expenseRows(dayItems, false)}</div>
+  ${S.showMonth ? `<h2>Tout le mois <button class="lnk" data-act="togglemonth">masquer</button></h2><div class="card">${expenseRows(items)}</div>`
+    : items.length > dayItems.length ? `<div class="btns"><button class="sec" data-act="togglemonth">Voir tout le mois (${items.length})</button></div>` : ''}`;
 }
 
 function viewFixed() {
   const c = calc();
   const period = r => r.ends_on ? `jusqu'au ${dayLabel(addDaysStr(r.ends_on, -1))}` : r.starts_on ? `depuis le ${dayLabel(r.starts_on)}` : '';
-  const rows = (list, tbl, fx) => list.map(r => `<div class="row" style="${activeOn(r, c.day) ? '' : 'opacity:.5'}">
+  const rows = (list, tbl) => list.map(r => `<div class="row" data-edit="${tbl}:${r.id}" style="cursor:pointer;${activeOn(r, c.day) ? '' : 'opacity:.5'}">
     <div class="t"><b>${esc(r.label)}</b>${period(r) ? `<small>${period(r)}</small>` : ''}</div><div class="a">${eur(r.amount)}</div>
-    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}">Facture</button>` : ''}
-    <button class="lnk" data-edit="${tbl}:${r.id}">Modifier</button>
+    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}" aria-label="Voir la facture">🧾</button>` : ''}
     <button class="del" data-del="${tbl}:${r.id}">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
-  return `${monthNav()}<h1>Charges fixes</h1>
-  <div class="card"><div class="hero"><div class="big">${eur(c.budget)}</div><div class="sub">budget variable du mois</div></div></div>
-  <h2>Charges · ${eur(c.totalFixed)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
-    <div class="btns" style="margin-top:10px"><button data-act="addfixed">+ Facture / charge</button></div></div>
-  <h2>Revenus · ${eur(c.totalIncome)} <small style="text-transform:none">(au ${dayLabel(c.day)})</small></h2><div class="card">${rows(S.income, 'income')}
+  return `${monthNav()}
+  <div class="card">
+    <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(c.totalIncome)}</div></div>
+    <div class="row"><div class="t"><small>Charges</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
+    <div class="row" style="border:0"><div class="t"><b>Budget du mois</b><small>${eur(c.daily)} / jour</small></div><div class="a"><b>${eur(c.budget)}</b></div></div>
+  </div>
+  <h2>Revenus</h2><div class="card">${rows(S.income, 'income')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>
-  <div class="btns" style="margin-top:24px"><button class="sec" data-act="logout">Se déconnecter</button></div>`;
+  <h2>Charges fixes</h2><div class="card">${rows(S.fixed, 'fixed_expenses')}
+    <div class="btns" style="margin-top:10px"><button class="sec" data-act="addfixed">+ Charge</button></div></div>
+  <p class="note" style="text-align:center;margin-top:24px"><button class="lnk" data-act="logout">Se déconnecter</button> · ${VERSION}</p>`;
 }
 
 // Axe vertical « propre » : graduations rondes, qui s'adaptent aux valeurs du mois (jamais plus large que nécessaire).
@@ -282,11 +287,10 @@ function viewRecap() {
   const list = !S.recap.length ? '<p class="note">Pas encore de données.</p>' : S.recap.map(r => {
     const budget = r.budget, left = budget - r.spent;
     return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer;${r.month === S.month ? 'outline:2px solid var(--acc)' : ''}">
-      <div class="row" style="padding-top:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${r.n} dépense${r.n > 1 ? 's' : ''}</small></div>
-      <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div>
-      <div class="note">Budget ${eur(budget)} · dépensé ${eur(r.spent)} · charges ${eur(r.fixed)}${r.off ? ` · hors budget ${eur(r.off)}` : ''}</div></div>`;
+      <div class="row" style="padding:0;border:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${eur(r.spent)} dépensés sur ${eur(budget)}</small></div>
+      <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div></div>`;
   }).join('');
-  return `${monthNav()}<h1>Récapitulatif</h1>
+  return `${monthNav()}
   <h2>Solde en fin de journée</h2>${chart(c)}
   <h2>Mois</h2>${list}`;
 }
@@ -351,19 +355,17 @@ function viewSavings() {
     <div class="t"><b style="display:flex;align-items:center;gap:8px"><span style="color:var(--acc);display:flex">${ico('bank', 18)}</span>${k === '' ? 'Non précisée' : esc(names.get(k))}</b></div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
 
   const shown = f === null ? all : all.filter(l => l.key === f);
-  const rows = shown.map(l => `<div class="row">
-    <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key ? ' · ' + esc(names.get(l.key)) : ''}${l.auto ? ' · dépense hors budget' : ''}</small></div>
+  const rows = shown.map(l => `<div class="row" ${l.auto ? '' : `data-editbank="${l.id}" style="cursor:pointer"`}>
+    <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key && keys.length > 1 ? ' · ' + esc(names.get(l.key)) : ''}${l.auto ? ' · hors budget' : ''}</small></div>
     <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
-    ${l.auto ? '' : `<button class="lnk" data-editbank="${l.id}">Banque</button><button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
+    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
   return `<div class="months"><h1 style="margin:0">Économies</h1>
     <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>
   <div class="card hero"><div class="sub">Total des économies</div><div class="big ${cls(total)}">${eur(total)}</div>
-    ${S.fx ? `<div class="sub">≈ ${other(total)}</div>` : ''}
-    <div class="sub">ajouté ${eur(added)} · retiré ${eur(taken + auto)}</div></div>
+    ${S.fx ? `<div class="sub">≈ ${other(total)}</div>` : ''}</div>
   <div class="btns"><button data-act="savin">+ Ajouter</button><button class="sec" data-act="savout">− Retirer</button></div>
-  ${keys.length ? `<h2>Par banque</h2><div class="card">${bankRows}</div>` : ''}
-  <h2>Historique${f === null ? '' : ' · ' + (f === '' ? 'non précisée' : esc(names.get(f)))} ${f === null ? '' : '<button class="lnk" data-act="bankclear">tout voir</button>'}</h2><div class="card">${rows}</div>
-  <p class="note" style="text-align:center">${VERSION}</p>`;
+  ${keys.length > 1 ? `<h2>Par banque</h2><div class="card">${bankRows}</div>` : ''}
+  <h2>Historique${f === null ? '' : ' · ' + (f === '' ? 'non précisée' : esc(names.get(f)))} ${f === null ? '' : '<button class="lnk" data-act="bankclear">tout voir</button>'}</h2><div class="card">${rows}</div>`;
 }
 
 const BANK_SUGGEST = ['Boursorama', 'Revolut', 'N26', 'BNP Paribas', 'Société Générale', 'Crédit Agricole', 'LCL', 'Caisse d\'Épargne', 'Banque Populaire', 'Crédit Mutuel', 'La Banque Postale', 'CIC', 'MUFG', 'Mizuho', 'SMBC', 'Japan Post Bank', 'Wise', 'Liquide'];
@@ -509,16 +511,69 @@ async function scan(blob) {
 }
 
 function pickAddType() {
-  const el = sheet(`<h3>Ajouter une dépense</h3>
+  const el = sheet(`<h3>Ajouter</h3>
     <div class="btns" style="flex-direction:column">
       <button data-a="cam">📷 Photographier un ticket</button>
       <button class="sec" data-a="pick">🖼 Choisir une photo</button>
-      <button class="sec" data-a="manual">✍️ Saisie manuelle</button></div>`);
+      <button class="sec" data-a="manual">✍️ Dépense</button>
+      <button class="sec" data-a="extra">💶 Rentrée d'argent</button></div>`);
   el.onclick = e => {
     if (e.target === el) return closeSheet();
     const a = e.target.dataset.a; if (!a) return;
     if (a === 'manual') return expenseForm({});
+    if (a === 'extra') return extraForm();
     document.getElementById(a === 'cam' ? 'cam' : 'pick').click();
+  };
+}
+
+// Rentrée d'argent exceptionnelle (cadeau, remboursement, prime…) : une part va dans le budget, le reste dans les économies.
+function extraForm() {
+  const el = sheet(`<h3>Rentrée d'argent</h3>
+    <label>Montant reçu (€)</label><input id="x-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00">
+    <label>D'où vient cet argent ? *</label><input id="x-label" placeholder="ex : anniversaire, remboursement, prime">
+    <label>Combien tu mets de côté ?</label>
+    <div class="seg" id="x-seg"><button data-p="0" class="on">Rien</button><button data-p="50">La moitié</button><button data-p="100">Tout</button></div>
+    <input id="x-saved" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00">
+    <p class="note" id="x-split" style="margin:-4px 0 10px"></p>
+    <div id="x-bank" style="display:none">${bankPicker((S.sav.moves[0]?.bank || '').trim())}</div>
+    <label>Date</label><input id="x-date" type="date" value="${ymd(new Date())}">
+    <p class="err" id="x-err"></p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  wireBankPicker();
+  const $ = id => document.getElementById(id);
+  const upd = () => {
+    const t = num($('x-amount').value) || 0, sv = Math.min(t, num($('x-saved').value) || 0);
+    $('x-split').textContent = t > 0 ? `${eur(t - sv)} dans ton budget · ${eur(sv)} dans tes économies` : '';
+    $('x-bank').style.display = sv > 0 ? 'block' : 'none';
+  };
+  const seg = p => { const t = num($('x-amount').value) || 0; $('x-saved').value = p ? String(Math.round(t * p) / 100).replace('.', ',') : '';
+    $('x-seg').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.p === p * 1)); upd(); };
+  let pct = 0;
+  $('x-amount').addEventListener('input', () => { if (pct) seg(pct); else upd(); });
+  $('x-saved').addEventListener('input', () => { pct = -1; $('x-seg').querySelectorAll('button').forEach(b => b.classList.remove('on')); upd(); });
+  el.onclick = async e => {
+    if (e.target.dataset.p !== undefined) { pct = +e.target.dataset.p; return seg(pct); }
+    const a = e.target.dataset.a;
+    if (e.target === el || a === 'cancel') return closeSheet();
+    if (a !== 'save') return;
+    const err = $('x-err'), total = num($('x-amount').value), label = $('x-label').value.trim();
+    const saved = Math.round(Math.min(total || 0, num($('x-saved').value) || 0) * 100) / 100;
+    if (!(total > 0)) return (err.textContent = 'Indique un montant.');
+    if (!label) return (err.textContent = "Indique d'où vient l'argent.");
+    if (!navigator.onLine) return (err.textContent = 'Pas de connexion : réessaie quand le réseau revient.');
+    let bank = null;
+    if (saved > 0) { const b = readBankPicker(); if (b.err) return (err.textContent = b.err); bank = b.bank; }
+    e.target.disabled = true;
+    const date = $('x-date').value || ymd(new Date());
+    let moveId = null;
+    if (saved > 0) {
+      const r = await sb.from('savings_moves').insert({ amount: saved, label, bank, moved_on: date }).select('id').single();
+      if (r.error) { e.target.disabled = false; return (err.textContent = r.error.message); }
+      moveId = r.data.id;
+    }
+    const { error } = await sb.from('extra_income').insert({ amount: Math.round((total - saved) * 100) / 100, saved, label, received_on: date, savings_move_id: moveId });
+    if (error) { if (moveId) await sb.from('savings_moves').delete().eq('id', moveId); e.target.disabled = false; return (err.textContent = error.message); }
+    closeSheet(); toast('Rentrée ajoutée'); await refresh(); loadSavings();
   };
 }
 
@@ -553,7 +608,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, essence, resto avec Léa" value="${esc(label)}">
-    <label>Magasin (facultatif)</label><input id="f-store" value="${esc(store)}">
+    ${source === 'ticket' || store ? `<label>Magasin</label>` : ''}<input id="f-store" value="${esc(store)}" ${source === 'ticket' || store ? '' : 'type="hidden"'}>
     <label>Date</label><input id="f-date" type="date" value="${esc(date)}">
     <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" style="width:22px;height:22px;margin:0"> Hors budget (payé avec mes économies)</label>
     ${bankList().length ? `<div id="f-bankbox" style="display:none"><label>Quelle banque ?</label><select id="f-bank"><option value="">Non précisée</option>${bankList().map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}</select></div>` : ''}
@@ -700,7 +755,7 @@ document.addEventListener('click', async e => {
     if (x) document.getElementById('barinfo').innerHTML = `${dayLabel(x.date)} : <b class="${cls(x.avail)}">${signed(x.avail)}</b> en fin de journée · dépensé ${eur(x.spent)}`;
     return;
   }
-  const t = e.target.closest('button,[data-openmonth],[data-bank]'); if (!t || !S.user) return;
+  const t = e.target.closest('button,[data-openmonth],[data-bank],[data-edit],[data-editbank]'); if (!t || !S.user) return;
   const d = t.dataset;
   if (d.tab) {
     S.tab = d.tab; render();                                   // affichage immédiat avec les données déjà en mémoire
@@ -710,6 +765,14 @@ document.addEventListener('click', async e => {
   }
   if (d.bank !== undefined) { const k = d.bank === '__none__' ? '' : d.bank; S.bankFilter = S.bankFilter === k ? null : k; return render(); }
   if (d.act === 'bankclear') { S.bankFilter = null; return render(); }
+  if (d.act === 'togglemonth') { S.showMonth = !S.showMonth; return render(); }
+  if (d.act === 'today') { S.month = thisMonth(); S.day = null; return refresh(); }
+  if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée des économies.')) {
+    const x = S.extras.find(r => r.id === d.delextra);
+    await sb.from('extra_income').delete().eq('id', d.delextra);
+    if (x?.savings_move_id) await sb.from('savings_moves').delete().eq('id', x.savings_move_id);
+    toast('Supprimée'); await refresh(); return loadSavings();
+  }
   if (d.editbank) return editBank(d.editbank);
   if (d.act === 'savin') return savForm(1);
   if (d.act === 'savout') return savForm(-1);
