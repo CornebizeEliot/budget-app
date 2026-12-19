@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v21';
+const VERSION = 'v22';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -316,6 +316,8 @@ function viewSettings() {
     <p class="note" style="margin:0 0 10px">Chaque soir, ce qui reste du jour part dans « ${SWEEP_POT} ».</p>
     <div class="btns"><button data-act="saverules">Enregistrer</button></div>
   </div>
+  <h2>Rappel du soir</h2>
+  <div class="card" id="push-card">${pushCard()}</div>
   <h2>Affichage</h2>
   <div class="card"><div class="row" style="padding:0;border:0"><div class="t"><b>Monnaie</b></div>
     <div class="seg" style="margin:0;width:130px"><button data-act="setcur" data-cur="EUR" class="${curMode() === 'EUR' ? 'on' : ''}">€</button><button data-act="setcur" data-cur="JPY" class="${curMode() === 'JPY' ? 'on' : ''}">¥</button></div></div></div>
@@ -326,6 +328,61 @@ function viewSettings() {
   </div>
   <p class="note" style="text-align:center">${VERSION}</p>`;
 }
+
+/* ---------- Rappel du soir (notifications) ---------- */
+const pushOk = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+function pushCard() {
+  if (!pushOk()) return `<p class="note" style="margin:0">${standalone() ? 'Ton téléphone ne gère pas les notifications (iOS 16.4 minimum).'
+    : "Pour recevoir un rappel, ajoute d'abord l'app à l'écran d'accueil : Safari → Partager → « Sur l'écran d'accueil », puis ouvre-la depuis l'icône."}</p>`;
+  const p = S.push, on = !!p?.enabled;
+  return `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:0 0 8px">
+      <input type="checkbox" id="p-on" ${on ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Me rappeler de noter mes dépenses</label>
+    <div style="display:${on ? 'flex' : 'none'};gap:8px;align-items:center" id="p-more">
+      <input id="p-time" type="time" value="${(p?.remind_at || '21:00').slice(0, 5)}" style="margin:0;flex:1">
+      <button class="sec" data-act="pushtest" style="flex:0 0 auto;padding:10px 14px">Tester</button></div>`;
+}
+async function loadPush() {
+  S.push = null;
+  if (!pushOk()) return;
+  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  if (!sub) return;
+  const { data } = await sb.from('push_subs').select('*').eq('endpoint', sub.endpoint).maybeSingle();
+  S.push = data;
+}
+const b64 = s => { const b = atob((s + '='.repeat((4 - s.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, c => c.charCodeAt(0)); };
+async function pushToggle(on) {
+  const reg = await navigator.serviceWorker.ready;
+  if (!on) {
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) { await sb.from('push_subs').delete().eq('endpoint', sub.endpoint); await sub.unsubscribe(); }
+    S.push = null; toast('Rappel désactivé'); return render();
+  }
+  if (await Notification.requestPermission() !== 'granted') { toast('Notifications refusées : autorise-les dans Réglages iPhone → Notifications → Budget'); return render(); }
+  try {
+    const { publicKey } = await fetch(`${SUPABASE_URL}/functions/v1/reminders`).then(r => r.json());
+    const sub = await reg.pushManager.getSubscription() || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64(publicKey) });
+    const k = sub.toJSON().keys;
+    const { data, error } = await sb.from('push_subs').upsert({ endpoint: sub.endpoint, p256dh: k.p256dh, auth: k.auth, enabled: true,
+      remind_at: document.getElementById('p-time')?.value || '21:00', tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Tokyo' }, { onConflict: 'endpoint' }).select().single();
+    if (error) throw error;
+    S.push = data; toast('Rappel activé');
+  } catch (e) { toast('Impossible d\'activer : ' + (e.message || e)); }
+  render();
+}
+async function pushTest() {
+  const r = await fetch(`${SUPABASE_URL}/functions/v1/reminders`, { method: 'POST', headers: { Authorization: 'Bearer ' + await accessToken(), 'Content-Type': 'application/json' }, body: '{"test":true}' });
+  const j = await r.json().catch(() => ({}));
+  toast(r.ok ? 'Notification envoyée' : 'Échec : ' + (j.error || r.status));
+}
+document.addEventListener('change', async e => {
+  if (e.target.id === 'p-on') return pushToggle(e.target.checked);
+  if (e.target.id === 'p-time' && S.push) {
+    const v = e.target.value || '21:00';
+    const { error } = await sb.from('push_subs').update({ remind_at: v, last_sent_on: null }).eq('id', S.push.id);
+    if (!error) { S.push.remind_at = v; toast('Rappel à ' + v); }
+  }
+});
 
 // Enregistre les règles d'épargne : effet à partir d'aujourd'hui, les jours passés ne bougent pas.
 async function saveRules() {
@@ -847,7 +904,7 @@ document.addEventListener('click', async e => {
   const d = t.dataset;
   if (d.tab) {
     S.tab = d.tab; render();                                   // affichage immédiat avec les données déjà en mémoire
-    if (d.tab === 'recap') await loadRecap(); else if (d.tab === 'sav') await loadSavings(); else return;
+    if (d.tab === 'recap') await loadRecap(); else if (d.tab === 'sav') await loadSavings(); else if (d.tab === 'set') await loadPush(); else return;
     if (S.tab === d.tab && !document.getElementById('sheet')) render();
     return;
   }
@@ -856,6 +913,7 @@ document.addEventListener('click', async e => {
   if (d.act === 'saverules') return saveRules();
   if (d.act === 'setcur') { localStorage.setItem('cur', d.cur); return render(); }
   if (d.act === 'password') return passwordForm();
+  if (d.act === 'pushtest') return pushTest();
   if (d.act === 'togglemonth') { S.showMonth = !S.showMonth; return render(); }
   if (d.act === 'today') { S.month = thisMonth(); S.day = null; return refresh(); }
   if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée des économies.')) {
