@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
 
-const VERSION = 'v22';
+const VERSION = 'v23';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -176,6 +176,26 @@ function monthNav() {
   <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>`;
 }
 
+/* ---------- Catégories ---------- */
+const CATS = [
+  { k: 'courses', n: 'Courses', e: '🛒' }, { k: 'resto', n: 'Resto', e: '🍜' }, { k: 'transport', n: 'Transport', e: '🚇' },
+  { k: 'sorties', n: 'Sorties', e: '🎉' }, { k: 'shopping', n: 'Shopping', e: '🛍️' }, { k: 'maison', n: 'Maison', e: '🏠' },
+  { k: 'sante', n: 'Santé', e: '💊' }, { k: 'abonnements', n: 'Abonnements', e: '📱' }, { k: 'autre', n: 'Autre', e: '📦' },
+];
+const catOf = e => CATS.find(c => c.k === e?.category) || CATS.at(-1);
+// Devine la catégorie d'après la référence / le magasin (on peut toujours la changer).
+const CAT_WORDS = {
+  courses: /course|supermarch|super|march[ée]|aliment|lawson|family ?mart|7.?eleven|seven|konbini|conbini|aeon|aoki|carrefour|lidl|leclerc|auchan|monoprix|franprix|intermarch|épicerie|epicerie/i,
+  resto: /resto|restaurant|mcdo|mcdonald|burger|kfc|sushi|ramen|caf[ée]|starbucks|bar\b|pizza|kebab|cantine|caf[ée]t[ée]ria|d[ée]jeuner|d[îi]ner|boulang|udon|soba|izakaya|bento/i,
+  transport: /m[ée]tro|train|bus|taxi|uber|essence|carburant|shinkansen|suica|pasmo|navigo|sncf|ticket de transport|v[ée]lo|parking|p[ée]age|avion|vol\b/i,
+  sorties: /cin[ée]|concert|soir[ée]e|f[êe]te|karaok|mus[ée]e|bowling|club|th[ée][âa]tre|parc|expo|jeu/i,
+  shopping: /v[êe]tement|habit|chaussure|uniqlo|zara|h&m|shein|amazon|cadeau|sticker|livre|daiso|don quijote|donki|muji|cosm[ée]tique|maquillage/i,
+  maison: /maison|m[ée]nage|lessive|meuble|ikea|nitori|d[ée]co|vaisselle|ampoule|bricol/i,
+  sante: /pharma|m[ée]decin|docteur|dentiste|sant[ée]|m[ée]dicament|h[ôo]pital|opticien|lunette/i,
+  abonnements: /abonnement|netflix|spotify|disney|deezer|forfait|t[ée]l[ée]phone|internet|icloud|youtube|prime/i,
+};
+const guessCat = (...t) => { const s = t.filter(Boolean).join(' '); return Object.keys(CAT_WORDS).find(k => CAT_WORDS[k].test(s)) || null; };
+
 const allItems = () => [...S.extras.map(x => ({ ...x, _extra: true, spent_on: x.received_on })), ...allExp()].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
 function expenseRows(list, showDate = true) {
   if (!list.length) return '<p class="note">Rien pour le moment.</p>';
@@ -185,8 +205,8 @@ function expenseRows(list, showDate = true) {
     <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}">✕</button></div>`;
     const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && '⏳ en attente',
       e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
-    return `<div class="row" data-exp="${e.id}">
-    <div class="t"><b>${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
+    return `<div class="row" data-exp="${e.id}" style="cursor:pointer">
+    <div class="t"><b>${catOf(e).e} ${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">🧾</button>` : ''}
     <button class="del" data-delexp="${e.id}">✕</button></div>`;
@@ -286,6 +306,18 @@ function chart(c) {
     <p class="note" id="barinfo" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p></div>`;
 }
 
+// Où part l'argent : total par catégorie sur le mois affiché (dépenses du budget).
+function catBreakdown() {
+  const list = allExp().filter(e => !e.off_budget && e.spent_on >= S.month && e.spent_on < shiftMonth(S.month, 1));
+  if (!list.length) return '';
+  const tot = list.reduce((t, e) => t + +e.amount, 0), by = new Map();
+  list.forEach(e => { const c = catOf(e); by.set(c, (by.get(c) || 0) + +e.amount); });
+  const rows = [...by].sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="catrow">
+    <div class="row" style="border:0;padding:6px 0 4px"><div class="t"><b>${c.e} ${c.n}</b></div><div class="a">${eur(v)} <small style="color:var(--mute)">${Math.round(v / tot * 100)} %</small></div></div>
+    <div class="bar" style="margin:0 0 6px"><i style="width:${(v / tot * 100).toFixed(1)}%;background:var(--acc)"></i></div></div>`).join('');
+  return `<h2>Par catégorie</h2><div class="card">${rows}</div>`;
+}
+
 function viewRecap() {
   const c = calc();
   const list = !S.recap.length ? '<p class="note">Pas encore de données.</p>' : S.recap.map(r => {
@@ -296,6 +328,7 @@ function viewRecap() {
   }).join('');
   return `${monthNav()}
   <h2>Solde en fin de journée</h2>${chart(c)}
+  ${catBreakdown()}
   <h2>Mois</h2>${list}`;
 }
 
@@ -745,21 +778,25 @@ async function rateToEur(cur, date) {
   } catch { return null; }
 }
 
-function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', date = ymd(new Date()), blob = null, source = 'manual', note = '' }) {
-  const el = sheet(`<h3>${source === 'ticket' ? 'Vérifie le ticket' : 'Dépense manuelle'}</h3>
+function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', date = ymd(new Date()), blob = null, source = 'manual', note = '', category = null, edit = null }) {
+  const off0 = !!edit?.off_budget, bank0 = edit?.bank || '';
+  let cat = category || guessCat(label, store), picked = !!category;
+  const el = sheet(`<h3>${edit ? 'Modifier la dépense' : source === 'ticket' ? 'Vérifie le ticket' : 'Dépense'}</h3>
     ${note ? `<p class="note">${esc(note)}</p>` : ''}
     <label>Montant</label>
     <div style="display:flex;gap:8px"><input id="f-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(amount)}">
     <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
-    <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, essence, resto avec Léa" value="${esc(label)}">
+    <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, métro, resto avec Léa" value="${esc(label)}">
+    <label>Catégorie</label><div class="cats" id="f-cats">${CATS.map(c => `<button type="button" data-cat="${c.k}" class="${c.k === cat ? 'on' : ''}">${c.e} ${c.n}</button>`).join('')}</div>
     ${source === 'ticket' || store ? `<label>Magasin</label>` : ''}<input id="f-store" value="${esc(store)}" ${source === 'ticket' || store ? '' : 'type="hidden"'}>
     <label>Date</label><input id="f-date" type="date" value="${esc(date)}">
-    <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" style="width:22px;height:22px;margin:0"> Hors budget (payé avec mes économies)</label>
-    ${bankList().length ? `<div id="f-bankbox" style="display:none"><label>Quelle banque ?</label><select id="f-bank"><option value="">Non précisée</option>${bankList().map(b => `<option value="${esc(b)}">${esc(b)}</option>`).join('')}</select></div>` : ''}
+    <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" ${off0 ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Hors budget (payé avec mes économies)</label>
+    ${bankList().length ? `<div id="f-bankbox" style="display:${off0 ? 'block' : 'none'}"><label>Quelle banque ?</label><select id="f-bank"><option value="">Non précisée</option>${bankList().map(b => `<option value="${esc(b)}" ${bankKey(b) === bankKey(bank0) ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>` : ''}
     <p class="err" id="f-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   const val = id => document.getElementById(id).value;
+  const showCat = () => document.querySelectorAll('#f-cats button').forEach(b => b.classList.toggle('on', b.dataset.cat === cat));
   const updConv = async () => {
     const cur = val('f-cur'), a = num(val('f-amount')), box = document.getElementById('f-conv');
     if (!box) return;
@@ -768,9 +805,11 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     box.textContent = rate ? `≈ ${eurX(a * rate)} · 1 € = ${(1 / rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}` : 'Taux indisponible';
   };
   ['f-amount', 'f-cur', 'f-date'].forEach(id => document.getElementById(id).addEventListener('input', updConv));
+  document.getElementById('f-label').addEventListener('input', () => { if (!picked) { cat = guessCat(val('f-label'), val('f-store')); showCat(); } });
   document.getElementById('f-off').addEventListener('change', e => { const b = document.getElementById('f-bankbox'); if (b) b.style.display = e.target.checked ? 'block' : 'none'; });
   updConv();
   el.onclick = async e => {
+    if (e.target.dataset.cat) { cat = cat === e.target.dataset.cat ? null : e.target.dataset.cat; picked = true; return showCat(); }
     if (e.target === el || e.target.dataset.a === 'cancel') return closeSheet();
     if (e.target.dataset.a !== 'save') return;
     const orig = num(val('f-amount'));
@@ -781,16 +820,29 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     if (!lbl) return (err.textContent = 'La référence est obligatoire.');
     e.target.disabled = true;
     const spent_on = val('f-date') || ymd(new Date());
-    const rate = await rateToEur(cur, spent_on) || (S.fx?.[cur] ? 1 / S.fx[cur] : null);   // hors connexion : dernier taux connu
-    if (!rate) { e.target.disabled = false; return (err.textContent = 'Taux de change indisponible, réessaie ou saisis en €.'); }
-    const amt = Math.round(orig * rate * 100) / 100;
+    let amt;
+    // Modification sans changer montant / monnaie / date : on garde le montant en € déjà enregistré.
+    if (edit && orig === +(edit.original_amount ?? edit.amount) && cur === (edit.original_currency || 'EUR') && spent_on === edit.spent_on) amt = +edit.amount;
+    else {
+      const rate = await rateToEur(cur, spent_on) || (S.fx?.[cur] ? 1 / S.fx[cur] : null);   // hors connexion : dernier taux connu
+      if (!rate) { e.target.disabled = false; return (err.textContent = 'Taux de change indisponible, réessaie ou saisis en €.'); }
+      amt = Math.round(orig * rate * 100) / 100;
+    }
     if (!(amt > 0)) { e.target.disabled = false; return (err.textContent = 'Montant trop petit.'); }
-    const rec = {
-      id: uid(), amount: amt, label: lbl, store: val('f-store').trim() || null, spent_on, source,
+    const fields = {
+      amount: amt, label: lbl, store: val('f-store').trim() || null, spent_on, category: cat,
       original_amount: cur === 'EUR' ? null : orig, original_currency: cur === 'EUR' ? null : cur,
       off_budget: document.getElementById('f-off').checked,
       bank: (document.getElementById('f-off').checked && document.getElementById('f-bank')?.value) || null,
     };
+    if (edit) {
+      if (getQ().some(x => x.id === edit.id)) { setQ(getQ().map(x => x.id === edit.id ? { ...x, ...fields } : x)); closeSheet(); toast('Dépense modifiée'); return render(); }
+      if (!navigator.onLine) { e.target.disabled = false; return (err.textContent = 'Pas de connexion : réessaie quand le réseau revient.'); }
+      const { error } = await sb.from('expenses').update(fields).eq('id', edit.id);
+      if (error) { e.target.disabled = false; return (err.textContent = error.message); }
+      closeSheet(); toast('Dépense modifiée'); return refresh();
+    }
+    const rec = { id: uid(), source, ...fields };
     const queue = () => { setQ([...getQ(), { ...rec, receipt_path: null }]); closeSheet(); toast('Enregistrée hors connexion : elle partira dès que le réseau revient'); render(); };
     if (!navigator.onLine) return queue();
     rec.receipt_path = blob ? await uploadReceipt(blob) : null;
@@ -799,6 +851,11 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     closeSheet(); toast('Dépense ajoutée'); await refresh();
   };
 }
+const editExpense = id => {
+  const e = allExp().find(x => x.id === id); if (!e) return;
+  expenseForm({ amount: String(e.original_amount ?? e.amount).replace('.', ','), currency: e.original_currency || 'EUR', label: e.label, store: e.store || '',
+    date: e.spent_on, source: e.source, category: e.category, edit: e });
+};
 
 async function handlePhoto(file) {
   if (!file) return;
@@ -808,7 +865,7 @@ async function handlePhoto(file) {
     const r = await scan(blob);
     closeSheet();
     if (r && r.total) {
-      expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
+      expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', category: r.category || null, date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
     } else {
       expenseForm({ blob, source: 'ticket', note: `Lecture automatique impossible (${r?.error || 'ticket illisible'}) : saisis le montant à la main.` });
     }
@@ -900,7 +957,7 @@ document.addEventListener('click', async e => {
     if (x) document.getElementById('barinfo').innerHTML = `${dayLabel(x.date)} : <b class="${cls(x.avail)}">${signed(x.avail)}</b> en fin de journée · dépensé ${eur(x.spent)}`;
     return;
   }
-  const t = e.target.closest('button,[data-openmonth],[data-bank],[data-edit],[data-editbank]'); if (!t || !S.user) return;
+  const t = e.target.closest('button,[data-openmonth],[data-bank],[data-edit],[data-editbank],[data-exp]'); if (!t || !S.user) return;
   const d = t.dataset;
   if (d.tab) {
     S.tab = d.tab; render();                                   // affichage immédiat avec les données déjà en mémoire
@@ -910,6 +967,7 @@ document.addEventListener('click', async e => {
   }
   if (d.bank !== undefined) { const k = d.bank === '__none__' ? '' : d.bank; S.bankFilter = S.bankFilter === k ? null : k; return render(); }
   if (d.act === 'bankclear') { S.bankFilter = null; return render(); }
+  if (d.exp && t.tagName !== 'BUTTON') return editExpense(d.exp);
   if (d.act === 'saverules') return saveRules();
   if (d.act === 'setcur') { localStorage.setItem('cur', d.cur); return render(); }
   if (d.act === 'password') return passwordForm();

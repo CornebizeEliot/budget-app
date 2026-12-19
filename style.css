@@ -50,3 +50,6 @@ nav .plus{display:flex;align-items:center;justify-content:center}
 .seg{display:flex;gap:6px;margin-bottom:8px}.seg button{flex:1;padding:8px 0;font-size:14px;background:#eef0f4;color:#333;border:0;border-radius:10px}
 .seg button.on{background:var(--acc,#5b4bdb);color:#fff}
 nav button{flex:1;padding:6px 0;font-size:11px;min-width:0}nav .plus{flex:0 0 56px}
+
+.cats{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.cats button{padding:7px 10px;font-size:13px;background:#eef0f4;color:#333;border:0;border-radius:99px;width:auto;flex:0 0 auto}
+.cats button.on{background:var(--acc,#5b4bdb);color:#fff}
