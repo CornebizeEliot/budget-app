@@ -10,6 +10,9 @@ const sum = (xs, f = x => x.amount) => xs.reduce((t, x) => t + Number(f(x)), 0);
 // Une ligne (revenu / charge) s'applique à partir de starts_on (inclus) jusqu'à ends_on (exclu). null = tout le mois.
 export const activeOn = (row, d) => (!row.starts_on || row.starts_on <= d) && (!row.ends_on || d < row.ends_on);
 
+// Le budget tient déjà compte du pourcentage épargné sur les revenus.
+export const monthAvailable = (budget, spent, swept = 0) => budget - spent - swept;
+
 /**
  * Modèle « solde cumulé » : chaque jour ajoute sa limite journalière au solde.
  * La limite d'un jour = (revenus − charges − épargne automatique applicables CE jour-là) / nombre de jours du mois.
@@ -59,7 +62,8 @@ export function compute(month, today, income, fixed, expenses, sel, extras = [],
   const carry = post[i - 1];                                    // solde reporté des jours précédents
   const spentDay = on(day), gainDay = gOn(day);
   const availEnd = pre[i];                                      // solde à la fin de ce jour
-  const remaining = availEnd + range(i + 1, nDays, net);        // reste du mois à partir de ce jour
+  const sweptTotal = range(1, nDays, swept);
+  const remaining = monthAvailable(budget, spent, sweptTotal);
   const nextDay = d => (d < lastDay ? addDays(d, 1) : null);
   const prevDay = d => (d > month ? addDays(d, -1) : null);
 
@@ -68,7 +72,7 @@ export function compute(month, today, income, fixed, expenses, sel, extras = [],
   const mon = addDays(day, -dow), sun = addDays(mon, 6);
   const ws = mon < month ? month : mon, we = sun > monthEnd ? monthEnd : sun;
   const weekDays = daysBetween(ws, we) + 1;
-  const weekLeft = availEnd + range(i + 1, idx(we), net);       // disponible d'ici dimanche
+  const weekLeft = post[idx(we)];                              // après les restes déjà épargnés
   const weekAllow = range(idx(ws), idx(we), dailyArr) + sum(extras.filter(x => x.received_on >= ws && x.received_on <= we));
 
   return {
@@ -77,8 +81,8 @@ export function compute(month, today, income, fixed, expenses, sel, extras = [],
     budget, spent, remaining, monthEnd, nDays, daily: dailyArr[i], current, series,
     day, carry, spentDay, gainDay, extraTotal, availEnd, prev: prevDay(day), next: nextDay(day),
     daysLeft: current ? daysBetween(today, monthEnd) + 1 : 0,
-    weekLeft, weekAllow, weekDays,
+    weekLeft, weekAllow, weekDays, weekEnd: we,
     // épargne automatique : % des revenus (prévu sur le mois / déjà mis de côté) et restes des journées mis de côté
-    pctDay: pctOn(day), saveMonth: range(1, nDays, saveArr), saved: range(1, idx(lastDay), saveArr), swept: range(1, nDays, swept),
+    pctDay: pctOn(day), saveMonth: range(1, nDays, saveArr), saved: range(1, idx(lastDay), saveArr), swept: sweptTotal,
   };
 }

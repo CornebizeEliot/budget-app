@@ -1,8 +1,8 @@
 import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
-import { compute, ymd, monthKey, parse, pad, activeOn } from './calc.js';
+import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v23';
+const VERSION = 'v24';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -43,7 +43,8 @@ function toast(msg) {
   setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-const S = { day: null, dir: 0, lastToday: null, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], extras: [], rules: [], showMonth: false, recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
+// day reste nul tant qu'on suit aujourd'hui. Une date explicite conserve l'historique.
+const S = { day: null, dir: 0, fx: (() => { try { return JSON.parse(localStorage.getItem('fx') || 'null'); } catch { return null; } })(), user: null, tab: 'home', month: monthKey(new Date()), income: [], fixed: [], expenses: [], extras: [], rules: [], showMonth: false, recap: [], bankFilter: null, sav: { moves: [], offs: [] } };
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
@@ -84,14 +85,37 @@ function hydrate() {
     S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; S.extras = c.extras || []; S.rules = c.rules || []; if (c.sav) S.sav = c.sav; return true;
   } catch { return false; }
 }
-async function load() {
-  await flushQueue();
-  const m = S.month, next = shiftMonth(m, 1);
+let loadId = 0;
+const initializing = new Map();
+async function load(requestedMonth) {
+  const id = ++loadId, user = S.user?.id;
+  const stale = () => id !== loadId || user !== S.user?.id;
+  if (!flushing) flushing = flushQueue().finally(() => { flushing = null; });
+  await flushing;
+  if (stale()) return;
+  const follow = !S.day && !document.getElementById('sheet');
+  const m = requestedMonth ?? (follow ? thisMonth() : S.month), next = shiftMonth(m, 1);
+  if (requestedMonth === S.month && m === thisMonth()) S.day = null;
+  const key = user + ':' + m;
+  if (initializing.has(key)) await initializing.get(key);
+  if (stale()) return;
   let [i, f, e, x, rl] = await fetchMonth(m, next);
+  if (stale()) return;
   // Mois courant vide : on recopie le mois précédent, puis on relit (rare ; évite 2 requêtes à chaque ouverture).
-  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) { await ensureMonth(m); [i, f, e, x, rl] = await fetchMonth(m, next); }
+  if (m === thisMonth() && !i.error && !f.error && !i.data.length && !f.data.length) {
+    // Un retour au premier plan et une reconnexion peuvent coïncider.
+    if (!initializing.has(key)) initializing.set(key, ensureMonth(m).finally(() => initializing.delete(key)));
+    await initializing.get(key);
+    if (stale()) return;
+    [i, f, e, x, rl] = await fetchMonth(m, next);
+  }
+  if (stale()) return;
   const err = i.error || f.error || e.error;
   if (err) return isNet(err.message) ? undefined : toast('Erreur de chargement : ' + err.message);   // hors connexion : on garde les données en mémoire
+  // Attendre les bonnes données avant de changer le mois affiché, y compris hors ligne.
+  if (!requestedMonth && m !== S.month && (S.day || document.getElementById('sheet'))) return;
+  if (requestedMonth) S.day = m === thisMonth() ? null : addDaysStr(next, -1);
+  S.month = m;
   S.income = i.data; S.fixed = f.data; S.expenses = e.data; S.extras = x.error ? [] : x.data; S.rules = rl.error ? S.rules : rl.data;
   if (m === thisMonth()) saveCache();
 }
@@ -126,29 +150,27 @@ const setQ = q => localStorage.setItem(qKey(), JSON.stringify(q));
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, c => (c ^ (Math.random() * 16) >> c / 4).toString(16)));
 const pendingRows = () => getQ().filter(r => r.spent_on >= S.month && r.spent_on < shiftMonth(S.month, 1)).map(r => ({ ...r, _pending: true }));
 const allExp = () => [...pendingRows(), ...S.expenses].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
-let flushing = false;
+let flushing = null;
 async function flushQueue() {
-  if (flushing || !S.user || !navigator.onLine || !getQ().length) return false;
-  flushing = true; let sent = 0;
-  try {
-    for (const r of getQ()) {
-      const { error } = await sb.from('expenses').insert(r);
-      if (error && error.code !== '23505') { if (!isNet(error.message)) toast('Dépense non envoyée : ' + error.message); break; }   // 23505 = déjà envoyée
-      setQ(getQ().filter(x => x.id !== r.id)); sent++;
-    }
-  } finally { flushing = false; }
+  if (!S.user || !navigator.onLine || !getQ().length) return false;
+  const user = S.user.id;
+  let sent = 0;
+  for (const r of getQ()) {
+    const { error } = await sb.from('expenses').insert(r);
+    if (S.user?.id !== user) return false;
+    if (error && error.code !== '23505') { if (!isNet(error.message)) toast('Dépense non envoyée : ' + error.message); break; }   // 23505 = déjà envoyée
+    setQ(getQ().filter(x => x.id !== r.id)); sent++;
+  }
   if (sent) toast(sent > 1 ? sent + ' dépenses envoyées' : 'Dépense envoyée');
   return sent > 0;
 }
 const statusChip = () => { const n = getQ().length; return !navigator.onLine || n ? `<p class="note" style="text-align:center;margin:-4px 0 10px">${!navigator.onLine ? 'Hors connexion' : ''}${!navigator.onLine && n ? ' · ' : ''}${n ? '⏳ ' + n + ' en attente d\'envoi' : ''}</p>` : ''; };
 
 const inBudget = () => allExp().filter(e => !e.off_budget);
-const calc = () => { const c = compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras, S.rules); S.day = c.day; return c; };
+const calc = () => compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras, S.rules);
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
-// Au changement de jour, on revient sur « aujourd'hui ».
-function syncToday() { const t = ymd(new Date()); if (S.lastToday && S.lastToday !== t) S.day = null; S.lastToday = t; }
-function go(dir) { const c = calc(), d = dir < 0 ? c.prev : c.next; if (!d) return; S.day = d; S.dir = dir; render(); }
+function go(dir) { const c = calc(), d = dir < 0 ? c.prev : c.next; if (!d) return; S.day = d === ymd(new Date()) ? null : d; S.dir = dir; render(); }
 const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(ymd(new Date()), -1) ? 'Hier' : dayLabel(d);
 
 /* ---------- Rendu ---------- */
@@ -237,11 +259,11 @@ function viewHome() {
     <div class="sub">${detail}</div>
   </div>
   <div class="grid">
-    <div class="card"><div class="sub">D'ici dimanche</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div></div>
+    <div class="card"><div class="sub">${parse(c.weekEnd).getDay() === 0 ? "D'ici dimanche" : "Jusqu’au " + dayLabel(c.weekEnd)}</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div></div>
     <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.current ? c.daysLeft + ' j restants' : 'mois terminé'}</div></div>
   </div>
   </div>
-  ${S.month !== thisMonth() ? `<div class="btns"><button class="sec" data-act="today">Revenir à aujourd'hui</button></div>` : ''}
+  ${!isToday ? `<div class="btns"><button class="sec" data-act="today">Revenir à aujourd'hui</button></div>` : ''}
   <h2>${isToday ? "Aujourd'hui" : dayLabel(c.day)}</h2><div class="card">${expenseRows(dayItems, false)}</div>
   ${S.showMonth ? `<h2>Tout le mois <button class="lnk" data-act="togglemonth">masquer</button></h2><div class="card">${expenseRows(items)}</div>`
     : items.length > dayItems.length ? `<div class="btns"><button class="sec" data-act="togglemonth">Voir tout le mois (${items.length})</button></div>` : ''}`;
@@ -320,11 +342,19 @@ function catBreakdown() {
 
 function viewRecap() {
   const c = calc();
-  const list = !S.recap.length ? '<p class="note">Pas encore de données.</p>' : S.recap.map(r => {
-    const budget = r.budget, left = budget - r.spent;
+  // Le mois affiché inclut aussi les dépenses en attente de synchronisation.
+  const rows = S.recap.slice();
+  if (!rows.some(r => r.month === S.month) && (S.income.length || S.fixed.length || allExp().length || S.extras.length)) {
+    rows.push({ month: S.month });
+    rows.sort((a, b) => b.month.localeCompare(a.month));
+  }
+  const list = !rows.length ? '<p class="note">Pas encore de données.</p>' : rows.map(r => {
+    const { budget, spent, swept } = r.month === S.month ? c : r;
+    const left = monthAvailable(budget, spent, swept);
     return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer;${r.month === S.month ? 'outline:2px solid var(--acc)' : ''}">
-      <div class="row" style="padding:0;border:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${eur(r.spent)} dépensés sur ${eur(budget)}</small></div>
-      <div class="a ${cls(left)}">${left >= 0 ? '+' : ''}${eur(left)}</div></div></div>`;
+      <div class="row" style="padding:0;border:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${eur(spent)} dépensés sur ${eur(budget)}</small>
+        ${swept > 0.004 ? `<br><small>Restes épargnés · ${eur(swept)}</small>` : ''}</div>
+      <div style="text-align:right"><small>Disponible</small><div class="a ${cls(left)}">${eur(left)}</div></div></div></div>`;
   }).join('');
   return `${monthNav()}
   <h2>Solde en fin de journée</h2>${chart(c)}
@@ -948,7 +978,7 @@ function deleteLine(tbl, row) {
 }
 
 /* ---------- Actions ---------- */
-async function refresh() { syncToday(); await load(); if (S.tab === 'recap') await loadRecap(); if (S.tab === 'sav') await loadSavings(); render(); }
+async function refresh(month) { await load(month); if (S.tab === 'recap') await loadRecap(); if (S.tab === 'sav') await loadSavings(); render(); }
 
 document.addEventListener('click', async e => {
   const bar = e.target.closest('[data-bar]');
@@ -973,7 +1003,7 @@ document.addEventListener('click', async e => {
   if (d.act === 'password') return passwordForm();
   if (d.act === 'pushtest') return pushTest();
   if (d.act === 'togglemonth') { S.showMonth = !S.showMonth; return render(); }
-  if (d.act === 'today') { S.month = thisMonth(); S.day = null; return refresh(); }
+  if (d.act === 'today') return refresh(thisMonth());
   if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée des économies.')) {
     const x = S.extras.find(r => r.id === d.delextra);
     await sb.from('extra_income').delete().eq('id', d.delextra);
@@ -987,12 +1017,12 @@ document.addEventListener('click', async e => {
   if (d.act === 'add') return pickAddType();
   if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'JPY' : 'EUR'); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
-  if (d.act === 'prev' || d.act === 'next') { S.month = shiftMonth(S.month, d.act === 'prev' ? -1 : 1); S.day = null; return refresh(); }
+  if (d.act === 'prev' || d.act === 'next') return refresh(shiftMonth(S.month, d.act === 'prev' ? -1 : 1));
   if (d.act === 'dprev') return go(-1);
   if (d.act === 'dnext') return go(1);
   if (d.act === 'addfixed') return lineForm('fixed_expenses');
   if (d.act === 'addincome') return lineForm('income');
-  if (d.openmonth) { S.month = d.openmonth; S.day = null; return refresh(); }
+  if (d.openmonth) return refresh(d.openmonth);
   if (d.delexp && confirm('Supprimer cette dépense ?')) {
     if (getQ().some(x => x.id === d.delexp)) { setQ(getQ().filter(x => x.id !== d.delexp)); toast('Supprimée'); return render(); }
     await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
@@ -1020,7 +1050,7 @@ sb.auth.onAuthStateChange((_ev, session) => {
   setTimeout(async () => {
     S.loaded = false;
     if (S.user) {
-      S.month = thisMonth(); loadFx();
+      S.month = thisMonth(); S.day = null; loadFx();
       if (hydrate()) { S.loaded = true; render(); }          // affichage instantané des dernières données
       const sv = loadSavings(); await load(); S.loaded = true; render(); sv.then(() => { if (S.tab === 'sav') render(); });
       return;
