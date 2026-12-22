@@ -6,11 +6,15 @@ const VERSION = 'v24';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
-const yenX = n => { n = Math.round(Number(n) || 0); if (n === 0) n = 0; return `${n.toLocaleString('fr-FR')} ¥`; };
-// Devise d'affichage choisie (€ ou ¥), mémorisée sur le téléphone. Les montants restent stockés en euros.
-const curMode = () => (localStorage.getItem('cur') === 'JPY' && S.fx?.JPY ? 'JPY' : 'EUR');
-const eur = n => { if (Math.abs(n) < 0.005) n = 0; return curMode() === 'JPY' ? yenX(n * S.fx.JPY) : eurX(n); };
-const other = n => { if (Math.abs(n) < 0.005) n = 0; return S.fx?.JPY ? (curMode() === 'JPY' ? eurX(n) : yenX(n * S.fx.JPY)) : ''; };
+// Monnaie locale (¥ yen ou Ar ariary) et monnaie d'affichage (€ ou locale), mémorisées sur le téléphone. Les montants restent stockés en euros.
+const LOCS = { JPY: '¥', MGA: 'Ar' };
+const LOC = () => (localStorage.getItem('loc') === 'MGA' ? 'MGA' : 'JPY');
+const locX = (n, c = LOC()) => { n = Math.round(Number(n) || 0); if (n === 0) n = 0; return `${n.toLocaleString('fr-FR')} ${LOCS[c]}`; };
+const yenX = n => locX(n, 'JPY');
+const curMode = () => (['JPY', 'LOC'].includes(localStorage.getItem('cur')) && S.fx?.[LOC()] ? LOC() : 'EUR');
+const curSym = () => (curMode() === 'EUR' ? '€' : LOCS[curMode()]);
+const eur = n => { if (Math.abs(n) < 0.005) n = 0; return curMode() !== 'EUR' ? locX(n * S.fx[curMode()]) : eurX(n); };
+const other = n => { if (Math.abs(n) < 0.005) n = 0; return S.fx?.[LOC()] ? (curMode() !== 'EUR' ? eurX(n) : locX(n * S.fx[LOC()])) : ''; };
 const ICONS = {
   home: '<path d="M3 11.5 12 4l9 7.5"/><path d="M5 10v10h5v-6h4v6h5V10"/>',
   receipt: '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>',
@@ -195,7 +199,7 @@ function monthNav() {
   const cur = S.month === thisMonth();
   return `<div class="months"><button data-act="prev">‹</button><b>${monthName(S.month)}</b>
   <button data-act="next" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button>
-  <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>`;
+  <button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ⇄</button></div>`;
 }
 
 /* ---------- Catégories ---------- */
@@ -226,10 +230,10 @@ function expenseRows(list, showDate = true) {
     <div class="t"><b>${esc(e.label)}</b><small>${showDate ? dayLabel(e.spent_on) + ' · ' : ''}rentrée${+e.saved ? ` · ${eur(+e.saved)} mis de côté` : ''}</small></div>
     <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}">✕</button></div>`;
     const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && '⏳ en attente',
-      e.original_currency && !(curMode() === 'JPY' && e.original_currency === 'JPY') && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
+      e.original_currency && e.original_currency !== curMode() && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
     return `<div class="row" data-exp="${e.id}" style="cursor:pointer">
     <div class="t"><b>${catOf(e).e} ${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
-    <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() === 'JPY' && e.original_currency === 'JPY' ? yenX(e.original_amount) : eur(e.amount)}</div>
+    <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() !== 'EUR' && e.original_currency === curMode() ? locX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">🧾</button>` : ''}
     <button class="del" data-delexp="${e.id}">✕</button></div>`;
   }).join('');
@@ -252,10 +256,10 @@ function viewHome() {
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
   <div class="${anim}">
   <div class="card hero" style="position:relative">
-    <button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button>
+    <button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curSym()} ⇄</button>
     <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
     <div class="big ${cls(c.availEnd)}">${eur(c.availEnd)}</div>
-    ${S.fx ? `<div class="sub">≈ ${other(c.availEnd)} · 1 € = ${S.fx.JPY.toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ¥</div>` : ''}
+    ${S.fx?.[LOC()] ? `<div class="sub">≈ ${other(c.availEnd)} · 1 € = ${(S.fx[LOC()] || 0).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} ${LOCS[LOC()]}</div>` : ''}
     <div class="sub">${detail}</div>
   </div>
   <div class="grid">
@@ -298,14 +302,14 @@ function niceAxis(lo, hi) {
   return { step, min: Math.floor((lo * 1.05) / step) * step, max: Math.ceil((hi * 1.05) / step) * step };
 }
 const axisLabel = v => {
-  const n = curMode() === 'JPY' ? Math.round(v * S.fx.JPY) : v;
-  const t = Math.abs(n).toLocaleString('fr-FR') + (curMode() === 'JPY' ? ' ¥' : ' €');
+  const n = curMode() !== 'EUR' ? Math.round(v * S.fx[curMode()]) : v;
+  const t = Math.abs(n).toLocaleString('fr-FR') + ' ' + curSym();
   return n < 0 ? '−' + t : t;
 };
 
 // Graphique : une barre par jour = solde disponible en fin de journée (vert au-dessus de 0, rouge en dessous).
 function chart(c) {
-  const W = 340, H = 180, top = 10, bot = 22, padL = curMode() === 'JPY' ? 58 : 46, plotW = W - padL, plotH = H - top - bot, n = c.nDays;
+  const W = 340, H = 180, top = 10, bot = 22, padL = curMode() === 'MGA' ? 66 : curMode() === 'JPY' ? 58 : 46, plotW = W - padL, plotH = H - top - bot, n = c.nDays;
   const vals = c.series.map(x => x.avail);
   const ax = niceAxis(Math.min(0, ...vals), Math.max(0, ...vals));
   const Y = v => top + plotH * (ax.max - v) / (ax.max - ax.min);
@@ -383,7 +387,9 @@ function viewSettings() {
   <div class="card" id="push-card">${pushCard()}</div>
   <h2>Affichage</h2>
   <div class="card"><div class="row" style="padding:0;border:0"><div class="t"><b>Monnaie</b></div>
-    <div class="seg" style="margin:0;width:130px"><button data-act="setcur" data-cur="EUR" class="${curMode() === 'EUR' ? 'on' : ''}">€</button><button data-act="setcur" data-cur="JPY" class="${curMode() === 'JPY' ? 'on' : ''}">¥</button></div></div></div>
+    <div class="seg" style="margin:0;width:130px"><button data-act="setcur" data-cur="EUR" class="${curMode() === 'EUR' ? 'on' : ''}">€</button><button data-act="setcur" data-cur="LOC" class="${curMode() !== 'EUR' ? 'on' : ''}">${LOCS[LOC()]}</button></div></div>
+    <div class="row" style="padding:12px 0 0;border:0"><div class="t"><b>Monnaie locale</b><small>affichée à côté des euros</small></div>
+    <div class="seg" style="margin:0;width:130px"><button data-act="setloc" data-loc="JPY" class="${LOC() === 'JPY' ? 'on' : ''}">¥ yen</button><button data-act="setloc" data-loc="MGA" class="${LOC() === 'MGA' ? 'on' : ''}">Ar ariary</button></div></div></div>
   <h2>Compte</h2>
   <div class="card">
     <div class="row" style="padding-top:0"><div class="t"><small>Connecté avec</small><b>${esc(S.user.email || '')}</b></div></div>
@@ -565,7 +571,7 @@ function viewSavings() {
     <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
     ${l.auto ? '' : `<button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
   return `<div class="months"><h1 style="margin:0">Économies</h1>
-    <button class="sec" data-act="cur" style="padding:6px 12px">${curMode() === 'EUR' ? '€' : '¥'} ⇄</button></div>
+    <button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ⇄</button></div>
   <div class="card hero"><div class="sub">Total des économies</div><div class="big ${cls(total)}">${eur(total)}</div>
     ${S.fx ? `<div class="sub">≈ ${other(total)}</div>` : ''}</div>
   <div class="btns"><button data-act="savin">+ Ajouter</button><button class="sec" data-act="savout">− Retirer</button></div>
@@ -790,17 +796,27 @@ const rateCache = {};
 // Taux du jour affiché en « 1 € = X ¥ », rafraîchi à chaque lancement / retour dans l'app.
 async function loadFx() {
   try {
-    const j = await fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=JPY,USD,CHF').then(r => r.json());
-    S.fx = { date: j.date, ...j.rates }; localStorage.setItem('fx', JSON.stringify(S.fx));
+    const [j, m] = await Promise.all([
+      fetch('https://api.frankfurter.dev/v1/latest?base=EUR&symbols=JPY,USD,CHF').then(r => r.json()),
+      fetch(MGA_URL('latest')).then(r => r.json()).catch(() => null),          // l'ariary n'est pas publié par la BCE
+    ]);
+    S.fx = { ...S.fx, date: j.date, ...j.rates, ...(m?.eur?.mga ? { MGA: m.eur.mga } : {}) }; localStorage.setItem('fx', JSON.stringify(S.fx));
     if (S.user && S.loaded && S.tab === 'home' && !document.getElementById('sheet')) render();
   } catch { /* hors-ligne : on garde le dernier taux connu */ }
 }
-const SYM = { JPY: '¥', USD: '$', CHF: 'CHF' };
+const SYM = { JPY: '¥', USD: '$', CHF: 'CHF', MGA: 'Ar' };
+const MGA_URL = d => `https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@${d}/v1/currencies/eur.min.json`;
 // Taux de change vers l'euro (BCE via frankfurter), au jour du ticket.
 async function rateToEur(cur, date) {
   if (cur === 'EUR') return 1;
   const k = cur + date;
   if (rateCache[k]) return rateCache[k];
+  if (cur === 'MGA') {                                   // ariary : taux du jour si publié, sinon le dernier
+    for (const d of [date, 'latest']) {
+      try { const j = await fetch(MGA_URL(d)).then(r => r.json()); if (j?.eur?.mga) return (rateCache[k] = 1 / j.eur.mga); } catch {}
+    }
+    return null;
+  }
   try {
     const r = await fetch(`https://api.frankfurter.dev/v1/${date}?base=${cur}&symbols=EUR`);
     const j = await r.json();
@@ -815,7 +831,7 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     ${note ? `<p class="note">${esc(note)}</p>` : ''}
     <label>Montant</label>
     <div style="display:flex;gap:8px"><input id="f-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(amount)}">
-    <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+    <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'MGA', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, métro, resto avec Léa" value="${esc(label)}">
     <label>Catégorie</label><div class="cats" id="f-cats">${CATS.map(c => `<button type="button" data-cat="${c.k}" class="${c.k === cat ? 'on' : ''}">${c.e} ${c.n}</button>`).join('')}</div>
@@ -895,7 +911,7 @@ async function handlePhoto(file) {
     const r = await scan(blob);
     closeSheet();
     if (r && r.total) {
-      expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', category: r.category || null, date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
+      expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'MGA', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', category: r.category || null, date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
     } else {
       expenseForm({ blob, source: 'ticket', note: `Lecture automatique impossible (${r?.error || 'ticket illisible'}) : saisis le montant à la main.` });
     }
@@ -1015,7 +1031,8 @@ document.addEventListener('click', async e => {
   if (d.act === 'savout') return savForm(-1);
   if (d.delsav && confirm('Supprimer ce mouvement ?')) { await sb.from('savings_moves').delete().eq('id', d.delsav); toast('Supprimé'); return refresh(); }
   if (d.act === 'add') return pickAddType();
-  if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'JPY' : 'EUR'); return render(); }
+  if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'LOC' : 'EUR'); return render(); }
+  if (d.act === 'setloc') { localStorage.setItem('loc', d.loc); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
   if (d.act === 'prev' || d.act === 'next') return refresh(shiftMonth(S.month, d.act === 'prev' ? -1 : 1));
   if (d.act === 'dprev') return go(-1);
