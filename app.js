@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v24';
+const VERSION = 'v25';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
