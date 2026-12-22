@@ -79,6 +79,7 @@ export function compute(month, today, income, fixed, expenses, sel, extras = [],
     // revenus / charges applicables le jour affiché
     totalIncome: sum(income.filter(r => activeOn(r, day))), totalFixed: sum(fixed.filter(r => activeOn(r, day))),
     budget, spent, remaining, monthEnd, nDays, daily: dailyArr[i], current, series,
+    tomorrow: i < nDays ? post[i] + dailyArr[i + 1] + gOn(dates[i + 1]) : null,   // disponible demain, avant tout achat
     day, carry, spentDay, gainDay, extraTotal, availEnd, prev: prevDay(day), next: nextDay(day),
     daysLeft: current ? daysBetween(today, monthEnd) + 1 : 0,
     weekLeft, weekAllow, weekDays, weekEnd: we,

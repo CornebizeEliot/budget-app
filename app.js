@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v26';
+const VERSION = 'v27';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -12,9 +12,9 @@ const LOC_NAMES = { EUR: 'Euro', JPY: 'Yen japonais', CHF: 'Franc suisse', MGA: 
 const LOC = () => (LOCS[localStorage.getItem('loc')] ? localStorage.getItem('loc') : 'JPY');
 const DEC = { JPY: 0, MGA: 0 };   // yen et ariary sans centimes
 const locX = (n, c = LOC()) => { const d = DEC[c] ?? 2; n = Number(n) || 0; n = Math.round(n * 10 ** d) / 10 ** d; if (n === 0) n = 0;
-  return `${n.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d })} ${LOCS[c]}`; };
+  return `${n.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d })}\u00a0${LOCS[c]}`; };
 // Taux affiché « 1 € = … » : assez de décimales pour CHF et $ (≈ 0,93 ; 1,07).
-const rateTxt = c => `${(S.fx?.[c] || 0).toLocaleString('fr-FR', { maximumFractionDigits: S.fx?.[c] >= 100 ? 1 : 4 })} ${LOCS[c]}`;
+const rateTxt = c => `${(S.fx?.[c] || 0).toLocaleString('fr-FR', { maximumFractionDigits: S.fx?.[c] >= 100 ? 1 : 4 })}\u00a0${LOCS[c]}`;
 const yenX = n => locX(n, 'JPY');
 const curMode = () => (['JPY', 'LOC'].includes(localStorage.getItem('cur')) && S.fx?.[LOC()] ? LOC() : 'EUR');
 const curSym = () => (curMode() === 'EUR' ? '€' : LOCS[curMode()]);
@@ -30,16 +30,30 @@ const ICONS = {
   bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
 };
 const ico = (n, sz = 24) => `<svg class="ico" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
-// Montants : on accepte la virgule ou le point (clavier français de l'iPhone), les espaces sont ignorés.
-const num = v => parseFloat(String(v ?? '').replace(/\s/g, '').replace(',', '.'));
-// Les champs de montant n'acceptent que chiffres + un seul séparateur décimal.
+// Montant dans sa monnaie, ex. « 800 ¥ » ou « 12,50 € ».
+const money = (n, c) => (c === 'EUR' ? eurX(n) : locX(n, c));
+// Réduit la taille d'un grand montant pour qu'il tienne sur une ligne (box = largeur disponible en CSS).
+const fit = (txt, max, box) => `font-size:min(${max}px, calc(${box} / ${(txt.length * 0.6).toFixed(2)}))`;
+const HERO = 'calc(min(100vw, 520px) - 64px)', HALF = 'calc(min(100vw, 520px) / 2 - 42px)';
+// Lecture d'un montant selon la monnaie. « 1,200 » = 1 200 en yens / ariary (pas de centimes), 1,20 en euros. NaN si ce n'est pas clair.
+function num(v, cur = 'EUR') {
+  const t = String(v ?? '').replace(/\s/g, '');
+  if (/^\d+$/.test(t)) return +t;
+  const thousands = /^\d{1,3}([.,])\d{3}(\1\d{3})*$/;
+  if (DEC[cur] === 0) return thousands.test(t) ? +t.replace(/[.,]/g, '') : /^\d+[.,]0{1,2}$/.test(t) ? parseInt(t, 10) : NaN;
+  if (/^\d*[.,]\d*$/.test(t)) return parseFloat(t.replace(',', '.'));                      // un seul séparateur = décimales
+  if (thousands.test(t)) return +t.replace(/[.,]/g, '');                                   // 1.200.000
+  const m = t.match(/^(\d{1,3}(?:([.,])\d{3})(?:\2\d{3})*)([.,])(\d{1,2})$/);              // 1.234,56 ou 1,234.56
+  return m && m[2] !== m[3] ? +(m[1].replace(/[.,]/g, '') + '.' + m[4]) : NaN;
+}
 document.addEventListener('input', e => {
   const t = e.target;
   if (!t.classList?.contains('amt')) return;
-  let v = t.value.replace(/[^\d.,]/g, '');
-  const i = v.search(/[.,]/);
-  if (i >= 0) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/[.,]/g, '');
+  const v = t.value.replace(/[^\d.,\s]/g, '');
   if (v !== t.value) t.value = v;
+  // Champs en euros : on montre l'équivalent quand l'app est affichée dans une autre monnaie.
+  const eq = document.getElementById(t.id + '-eq');
+  if (eq) { const n = num(t.value); eq.textContent = n > 0 && curMode() !== 'EUR' ? `${eurX(n)} ≈ ${eur(n)}` : ''; }
 });
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
@@ -164,7 +178,13 @@ async function flushQueue() {
   if (!S.user || !navigator.onLine || !getQ().length) return false;
   const user = S.user.id;
   let sent = 0;
-  for (const r of getQ()) {
+  for (const { _photo, ...r } of getQ()) {
+    if (_photo && !r.receipt_path) {
+      const up = await uploadReceipt(await fetch(_photo).then(x => x.blob()), r.id);
+      if (S.user?.id !== user) return false;
+      if (up.net) break;                                     // réseau encore coupé : on réessaiera, photo comprise
+      r.receipt_path = up.path;
+    }
     const { error } = await sb.from('expenses').insert(r);
     if (S.user?.id !== user) return false;
     if (error && error.code !== '23505') { if (!isNet(error.message)) toast('Dépense non envoyée : ' + error.message); break; }   // 23505 = déjà envoyée
@@ -185,16 +205,25 @@ const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(y
 /* ---------- Rendu ---------- */
 function render() {
   if (!S.user) return renderLogin();
+  // Réglages d'épargne modifiés mais pas encore enregistrés : on ne les perd pas si l'écran se redessine.
+  const g = id => $app.querySelector('#' + id);
+  if (S.tab !== 'set') S.setDirty = false;
+  const keep = S.setDirty && g('s-range') ? { pct: g('s-range').value, sweep: g('s-sweep').checked, sel: g('bp-sel')?.value, name: g('bp-new').value } : null;
   const body = { home: viewHome, fixed: viewFixed, recap: viewRecap, sav: viewSavings, set: viewSettings }[S.tab]();
   $app.innerHTML = body + `
-  <nav>
+  <nav><div class="side">
     <button data-tab="home" class="${S.tab === 'home' ? 'on' : ''}">${ico('home')}Accueil</button>
-    <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}">${ico('receipt')}Charges</button>
-    <button class="plus" data-act="add" aria-label="Ajouter">${ico('plus', 28)}</button>
+    <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}">${ico('receipt')}Charges</button></div>
+    <button class="plus" data-act="add" aria-label="Ajouter">${ico('plus', 28)}</button><div class="side">
     <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}">${ico('chart')}Récap</button>
     <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}">${ico('wallet')}Épargne</button>
-    <button data-tab="set" class="${S.tab === 'set' ? 'on' : ''}">${ico('gear')}Réglages</button>
+    <button data-tab="set" class="${S.tab === 'set' ? 'on' : ''}">${ico('gear')}Réglages</button></div>
   </nav>`;
+  if (keep) {
+    g('s-range').value = keep.pct; g('s-sweep').checked = keep.sweep; g('bp-new').value = keep.name;
+    if (g('bp-sel')) { g('bp-sel').value = keep.sel; g('bp-new').style.display = keep.sel === '__new__' ? 'block' : 'none'; }
+    g('s-range').dispatchEvent(new Event('input', { bubbles: true }));
+  }
   S.dir = 0;
 }
 
@@ -202,8 +231,8 @@ const cls = n => (n < 0 ? 'bad' : 'ok');
 
 function monthNav() {
   const cur = S.month === thisMonth();
-  return `<div class="months"><button data-act="prev">‹</button><b>${monthName(S.month)}</b>
-  <button data-act="next" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button>
+  return `<div class="months"><button data-act="prev" aria-label="Mois précédent">‹</button><b>${monthName(S.month)}</b>
+  <button data-act="next" aria-label="Mois suivant" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button>
   ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ⇄</button>`}</div>`;
 }
 
@@ -233,14 +262,14 @@ function expenseRows(list, showDate = true) {
   return list.map(e => {
     if (e._extra) return `<div class="row">
     <div class="t"><b>${esc(e.label)}</b><small>${showDate ? dayLabel(e.spent_on) + ' · ' : ''}rentrée${+e.saved ? ` · ${eur(+e.saved)} mis de côté` : ''}</small></div>
-    <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}">✕</button></div>`;
+    <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}" aria-label="Supprimer">✕</button></div>`;
     const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && '⏳ en attente',
       e.original_currency && e.original_currency !== curMode() && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
     return `<div class="row" data-exp="${e.id}" style="cursor:pointer">
     <div class="t"><b>${catOf(e).e} ${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() !== 'EUR' && e.original_currency === curMode() ? locX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">🧾</button>` : ''}
-    <button class="del" data-delexp="${e.id}">✕</button></div>`;
+    <button class="del" data-delexp="${e.id}" aria-label="Supprimer">✕</button></div>`;
   }).join('');
 }
 
@@ -250,6 +279,9 @@ function viewHome() {
   const anim = S.dir ? (S.dir < 0 ? 'inL' : 'inR') : '';
   const items = allItems(), dayItems = items.filter(e => e.spent_on === c.day);
   const detail = [`report ${signed(c.carry)}`, `prévu ${signed(c.daily)}`, c.gainDay ? `reçu ${signed(c.gainDay)}` : '', `dépensé ${eur(c.spentDay)}`].filter(Boolean).join(' · ');
+  // Compte créé en cours de mois, rien de dépensé : le report vient de jours jamais remplis.
+  const fresh = isToday && c.carry > 0.5 && !items.length && (S.user.created_at || '') >= S.month && !localStorage.getItem('start:' + S.user.id);
+  const big = eur(c.availEnd), wk = eur(c.weekLeft), mo = eur(c.remaining);
   return `<div class="daynav">
     <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
     <div><b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small></div>
@@ -259,38 +291,47 @@ function viewHome() {
   ${!S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
     <p class="note" style="margin:6px 0 12px">Ajoute d'abord tes revenus et tes charges fixes.</p>
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
+  ${fresh ? `<div class="card"><b>Tu commences aujourd'hui ?</b>
+    <p class="note" style="margin:6px 0 12px">Ton budget compte depuis le 1er : ${eur(c.carry)} viennent des jours d'avant. Si tu as déjà dépensé cet argent, repars d'aujourd'hui.</p>
+    <div class="btns"><button class="sec" data-act="keepstart">Garder</button><button data-act="restart">Partir d'aujourd'hui</button></div></div>` : ''}
   <div class="${anim}">
   <div class="card hero" style="position:relative">
     ${LOC() === 'EUR' ? '' : `<button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curSym()} ⇄</button>`}
     <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
-    <div class="big ${cls(c.availEnd)}">${eur(c.availEnd)}</div>
+    <div class="big ${cls(c.availEnd)}" style="${fit(big, 44, HERO)}">${big}</div>
+    ${isToday && c.availEnd < -0.005 && c.tomorrow !== null ? `<div class="sub"><b>Dépassement du jour · demain : ${eur(c.tomorrow)}</b></div>` : ''}
     ${S.fx?.[LOC()] ? `<div class="sub">≈ ${other(c.availEnd)} · 1 € = ${rateTxt(LOC())}</div>` : ''}
     <div class="sub">${detail}</div>
   </div>
   <div class="grid">
-    <div class="card"><div class="sub">${parse(c.weekEnd).getDay() === 0 ? "D'ici dimanche" : "Jusqu’au " + dayLabel(c.weekEnd)}</div><div class="big ${cls(c.weekLeft)}">${eur(c.weekLeft)}</div></div>
-    <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}">${eur(c.remaining)}</div><div class="sub">${c.current ? c.daysLeft + ' j restants' : 'mois terminé'}</div></div>
+    <div class="card"><div class="sub">${parse(c.weekEnd).getDay() === 0 ? "D'ici dimanche" : "Jusqu’au " + dayLabel(c.weekEnd)}</div><div class="big ${cls(c.weekLeft)}" style="${fit(wk, 26, HALF)}">${wk}</div></div>
+    <div class="card"><div class="sub">Reste ce mois</div><div class="big ${cls(c.remaining)}" style="${fit(mo, 26, HALF)}">${mo}</div><div class="sub">${c.current ? c.daysLeft + ' j restants' : 'mois terminé'}</div></div>
   </div>
   </div>
   ${!isToday ? `<div class="btns"><button class="sec" data-act="today">Revenir à aujourd'hui</button></div>` : ''}
-  <h2>${isToday ? "Aujourd'hui" : dayLabel(c.day)}</h2><div class="card">${expenseRows(dayItems, false)}</div>
-  ${S.showMonth ? `<h2>Tout le mois <button class="lnk" data-act="togglemonth">masquer</button></h2><div class="card">${expenseRows(items)}</div>`
-    : items.length > dayItems.length ? `<div class="btns"><button class="sec" data-act="togglemonth">Voir tout le mois (${items.length})</button></div>` : ''}`;
+  ${S.showMonth ? `<h2>Tout le mois <button class="lnk" data-act="togglemonth">voir le jour</button></h2><div class="card">${expenseRows(items)}</div>`
+    : `<h2>${isToday ? "Aujourd'hui" : dayLabel(c.day)}</h2><div class="card">${expenseRows(dayItems, false)}</div>
+  ${items.length > dayItems.length ? `<div class="btns"><button class="sec" data-act="togglemonth">Voir tout le mois (${items.length})</button></div>` : ''}`}`;
 }
 
 function viewFixed() {
   const c = calc();
   const period = r => r.ends_on ? `jusqu'au ${dayLabel(addDaysStr(r.ends_on, -1))}` : r.starts_on ? `depuis le ${dayLabel(r.starts_on)}` : '';
+  const days = Array.from({ length: c.nDays }, (_, i) => addDaysStr(S.month, i));
+  const counted = r => +r.amount * days.filter(d => activeOn(r, d)).length / c.nDays;      // part du mois où la ligne s'applique
+  const tot = list => list.reduce((t, r) => t + counted(r), 0);
+  const part = r => Math.abs(counted(r) - r.amount) > 0.005 ? `compté ce mois : ${eur(counted(r))}` : '';
   const rows = (list, tbl) => list.map(r => `<div class="row" data-edit="${tbl}:${r.id}" style="cursor:pointer;${activeOn(r, c.day) ? '' : 'opacity:.5'}">
-    <div class="t"><b>${esc(r.label)}</b>${period(r) ? `<small>${period(r)}</small>` : ''}</div><div class="a">${eur(r.amount)}</div>
+    <div class="t"><b>${esc(r.label)}</b>${period(r) || part(r) ? `<small>${[period(r), part(r)].filter(Boolean).join(' · ')}</small>` : ''}</div><div class="a">${eur(r.amount)}</div>
     ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}" aria-label="Voir la facture">🧾</button>` : ''}
-    <button class="del" data-del="${tbl}:${r.id}">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
+    <button class="del" data-del="${tbl}:${r.id}" aria-label="Supprimer">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
   return `${monthNav()}
   <div class="card">
-    <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(c.totalIncome)}</div></div>
-    <div class="row"><div class="t"><small>Charges</small></div><div class="a">−${eur(c.totalFixed)}</div></div>
+    <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(tot(S.income))}</div></div>
+    ${c.extraTotal > 0.004 ? `<div class="row"><div class="t"><small>Rentrées d'argent</small></div><div class="a">+${eur(c.extraTotal)}</div></div>` : ''}
+    <div class="row"><div class="t"><small>Charges</small></div><div class="a">−${eur(tot(S.fixed))}</div></div>
     ${c.saveMonth > 0.004 ? `<div class="row"><div class="t"><small>Épargne auto (${Math.round(c.pctDay * 100)} %)</small></div><div class="a">−${eur(c.saveMonth)}</div></div>` : ''}
-    <div class="row" style="border:0"><div class="t"><b>Budget du mois</b><small>${eur(c.daily)} / jour</small></div><div class="a"><b>${eur(c.budget)}</b></div></div>
+    <div class="row" style="border:0"><div class="t"><b>Budget du mois</b><small>${eur(c.daily)} / jour en ce moment</small></div><div class="a"><b>${eur(c.budget)}</b></div></div>
   </div>
   <h2>Revenus</h2><div class="card">${rows(S.income, 'income')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>
@@ -327,14 +368,14 @@ function chart(c) {
   const bars = c.series.map((x, i) => {
     const h = Math.max(1.5, Math.abs(Y(x.avail) - y0));
     const y = x.avail >= 0 ? y0 - h : y0;
-    return `<rect x="${(padL + i * bw + bw * 0.15).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${Math.abs(x.avail) < 0.5 ? 'var(--line)' : x.avail >= 0 ? 'var(--ok)' : 'var(--bad)'}"/>
+    return `<rect data-b="${x.date}" class="${i === c.series.length - 1 ? 'sel' : ''}" x="${(padL + i * bw + bw * 0.15).toFixed(1)}" y="${y.toFixed(1)}" width="${(bw * 0.7).toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="${Math.abs(x.avail) < 0.5 ? 'var(--line)' : x.avail >= 0 ? 'var(--ok)' : 'var(--bad)'}"/>
       <rect data-bar="${x.date}" x="${(padL + i * bw).toFixed(1)}" y="0" width="${bw.toFixed(1)}" height="${H - bot}" fill="transparent"/>`;
   }).join('');
   const ticks = [...new Set([1, 5, 10, 15, 20, 25, n])].filter(d => d <= n)
     .map(d => `<text x="${(padL + (d - 0.5) * bw).toFixed(1)}" y="${H - 6}" text-anchor="middle" style="font-size:10px;fill:var(--mute)">${d}</text>`).join('');
   const last = c.series[c.series.length - 1];
-  return `<div class="card"><svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Solde disponible en fin de journée, jour par jour">${grid}${bars}${ticks}</svg>
-    <p class="note" id="barinfo" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p></div>`;
+  return `<div class="card"><svg id="chart" tabindex="0" viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Solde disponible en fin de journée, jour par jour. Flèches gauche et droite pour changer de jour.">${grid}${bars}${ticks}</svg>
+    <p class="note" id="barinfo" aria-live="polite" style="text-align:center;margin:6px 0 0">${last ? `${dayLabel(last.date)} : <b class="${cls(last.avail)}">${signed(last.avail)}</b> en fin de journée` : 'Pas encore de jour écoulé.'}</p></div>`;
 }
 
 // Où part l'argent : total par catégorie sur le mois affiché (dépenses du budget).
@@ -346,7 +387,8 @@ function catBreakdown() {
   const rows = [...by].sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="catrow">
     <div class="row" style="border:0;padding:6px 0 4px"><div class="t"><b>${c.e} ${c.n}</b></div><div class="a">${eur(v)} <small style="color:var(--mute)">${Math.round(v / tot * 100)} %</small></div></div>
     <div class="bar" style="margin:0 0 6px"><i style="width:${(v / tot * 100).toFixed(1)}%;background:var(--acc)"></i></div></div>`).join('');
-  return `<h2>Par catégorie</h2><div class="card">${rows}</div>`;
+  const off = allExp().filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0);
+  return `<h2>Par catégorie</h2><div class="card">${rows}${off > 0.004 ? `<p class="note" style="margin:8px 0 0">${eur(off)} payés avec ton épargne, non comptés ici.</p>` : ''}</div>`;
 }
 
 function viewRecap() {
@@ -357,18 +399,20 @@ function viewRecap() {
     rows.push({ month: S.month });
     rows.sort((a, b) => b.month.localeCompare(a.month));
   }
-  const list = !rows.length ? '<p class="note">Pas encore de données.</p>' : rows.map(r => {
+  const card = r => {
     const { budget, spent, swept } = r.month === S.month ? c : r;
     const left = monthAvailable(budget, spent, swept);
-    return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer;${r.month === S.month ? 'outline:2px solid var(--acc)' : ''}">
+    return `<div class="card" data-openmonth="${r.month}" style="cursor:pointer">
       <div class="row" style="padding:0;border:0"><div class="t"><b style="text-transform:capitalize">${monthName(r.month)}</b><small>${eur(spent)} dépensés sur ${eur(budget)}</small>
         ${swept > 0.004 ? `<br><small>Restes épargnés · ${eur(swept)}</small>` : ''}</div>
       <div style="text-align:right"><small>Disponible</small><div class="a ${cls(left)}">${eur(left)}</div></div></div></div>`;
-  }).join('');
+  };
+  const here = rows.find(r => r.month === S.month), others = rows.filter(r => r.month !== S.month);
   return `${monthNav()}
+  ${here ? card(here) : '<p class="note">Pas encore de données.</p>'}
   <h2>Solde en fin de journée</h2>${chart(c)}
   ${catBreakdown()}
-  <h2>Mois</h2>${list}`;
+  ${others.length ? `<h2>Autres mois</h2>${others.map(card).join('')}` : ''}`;
 }
 
 function viewSettings() {
@@ -393,8 +437,8 @@ function viewSettings() {
   <h2>Affichage</h2>
   <div class="card"><div class="row" style="padding:0;border:0"><div class="t"><b>Monnaie</b></div>
     ${LOC() === 'EUR' ? '<div class="a">€</div>' : `<div class="seg" style="margin:0;width:130px"><button data-act="setcur" data-cur="EUR" class="${curMode() === 'EUR' ? 'on' : ''}">€</button><button data-act="setcur" data-cur="LOC" class="${curMode() !== 'EUR' ? 'on' : ''}">${LOCS[LOC()]}</button></div>`}</div>
-    <div class="row" style="padding:12px 0 0;border:0"><div class="t"><b>Monnaie locale</b><small>affichée à côté des euros</small></div>
-    <select id="s-loc" style="width:auto;margin:0">${Object.keys(LOCS).map(c => `<option value="${c}" ${LOC() === c ? 'selected' : ''}>${LOCS[c]} ${LOC_NAMES[c]}</option>`).join('')}</select></div>
+    <label for="s-loc" style="margin-top:14px">Monnaie locale, affichée à côté des euros</label>
+    <select id="s-loc" style="margin:0">${Object.keys(LOCS).map(c => `<option value="${c}" ${LOC() === c ? 'selected' : ''}>${LOCS[c]} ${LOC_NAMES[c]}</option>`).join('')}</select>
     ${LOC() !== 'EUR' && S.fx?.[LOC()] ? `<p class="note" style="margin:10px 0 0">1 € = ${rateTxt(LOC())} · ${LOC() === 'MGA' ? 'taux du marché' : 'taux officiel BCE'} du ${new Date(S.fx.date || Date.now()).toLocaleDateString('fr-FR')}</p>` : ''}</div>
   <h2>Compte</h2>
   <div class="card">
@@ -450,6 +494,7 @@ async function pushTest() {
   const j = await r.json().catch(() => ({}));
   toast(r.ok ? 'Notification envoyée' : 'Échec : ' + (j.error || r.status));
 }
+document.addEventListener('input', e => { if (['s-range', 's-sweep', 'bp-sel', 'bp-new'].includes(e.target.id) && !e.target.closest('#sheet')) S.setDirty = true; });
 document.addEventListener('change', e => { if (e.target.id === 's-loc') { localStorage.setItem('loc', e.target.value); render(); } });
 document.addEventListener('change', async e => {
   if (e.target.id === 'p-on') return pushToggle(e.target.checked);
@@ -466,7 +511,7 @@ async function saveRules() {
   const pct = +document.getElementById('s-range').value;
   const sweep = document.getElementById('s-sweep').checked;
   const b = pct ? readBankPicker() : { bank: null };
-  if (b.err) return toast(b.err);
+  if (b.err) { toast(b.err); return document.getElementById('bp-new').focus(); }
   const apply = async (kind, value, bank) => {
     const cur = S.rules.find(r => r.kind === kind && activeOn(r, today));
     if (cur && +cur.value === value) return cur.bank === bank ? null : sb.from('save_rules').update({ bank }).eq('id', cur.id);
@@ -478,7 +523,7 @@ async function saveRules() {
   };
   const r1 = await apply('pct', pct, b.bank), r2 = await apply('sweep', sweep ? 1 : 0, SWEEP_POT);
   const err = r1?.error || r2?.error; if (err) return toast('Erreur : ' + err.message);
-  toast('Réglages enregistrés'); await refresh();
+  S.setDirty = false; toast('Réglages enregistrés'); await refresh();
 }
 
 function passwordForm() {
@@ -500,20 +545,30 @@ function passwordForm() {
 }
 
 function renderLogin(msg = '') {
-  $app.innerHTML = `<div class="login"><h1>💶 Budget</h1>
-  <label>Email</label><input id="em" type="email" autocomplete="email">
-  <label>Mot de passe (8 caractères min.)</label><input id="pw" type="password" autocomplete="current-password">
-  <p class="err" id="err">${esc(msg)}</p>
-  <div class="btns"><button id="li">Connexion</button><button class="sec" id="su">Créer le compte</button></div></div>`;
+  $app.innerHTML = `<form class="login" id="lf"><h1>💶 Budget</h1>
+  <label for="em">Email</label><input id="em" type="email" autocomplete="email">
+  <label for="pw">Mot de passe (8 caractères min.)</label><input id="pw" type="password" autocomplete="current-password">
+  <p class="err" id="err" role="alert">${esc(msg)}</p>
+  <div class="btns"><button id="li">Connexion</button><button type="button" class="sec" id="su">Créer le compte</button></div></form>`;
+  const say = m => { const el = document.getElementById('err'); if (el) el.textContent = m; };
   const go = async signup => {
     const email = document.getElementById('em').value.trim(), password = document.getElementById('pw').value;
+    if (!email || !password) return say('Indique ton email et ton mot de passe.');
+    say('');
     const { data, error } = signup ? await sb.auth.signUp({ email, password }) : await sb.auth.signInWithPassword({ email, password });
-    if (error) return (document.getElementById('err').textContent = error.message);
-    if (signup && !data.session) return (document.getElementById('err').textContent = 'Compte créé : confirme ton email puis connecte-toi.');
+    if (error) return say(authMsg(error.message));
+    if (signup && !data.session) say('Compte créé : confirme ton email puis connecte-toi.');
   };
-  document.getElementById('li').onclick = () => go(false);
+  document.getElementById('lf').onsubmit = e => { e.preventDefault(); go(false); };
   document.getElementById('su').onclick = () => go(true);
 }
+const authMsg = m => isNet(m) ? 'Pas de connexion internet : réessaie.'
+  : /invalid login/i.test(m) ? 'Email ou mot de passe incorrect.'
+  : /already registered/i.test(m) ? 'Un compte existe déjà avec cet email : appuie sur « Connexion ».'
+  : /not confirmed/i.test(m) ? 'Email pas encore confirmé : ouvre le lien reçu par email.'
+  : /password/i.test(m) ? 'Mot de passe trop court ou trop simple (8 caractères minimum).'
+  : /email/i.test(m) && /invalid|valid/i.test(m) ? 'Adresse email invalide.'
+  : /rate|too many|seconds/i.test(m) ? 'Trop de tentatives : attends une minute.' : m;
 
 /* ---------- Économies ---------- */
 async function loadSavings() {
@@ -570,17 +625,17 @@ function viewSavings() {
   for (let n = keys.length - 1; n >= 0; n--) if (Math.abs(bal.get(keys[n]) || 0) < 0.005 && S.bankFilter !== keys[n]) keys.splice(n, 1);   // banques vides masquées
   const f = S.bankFilter;                                          // null = tout, sinon clé de banque ('' = non précisée)
   const bankRows = keys.map(k => `<div class="row" data-bank="${esc(k === '' ? '__none__' : k)}" style="cursor:pointer;${f === k ? 'background:#eef0ff;border-radius:10px;padding-left:8px;padding-right:8px' : ''}">
-    <div class="t"><b style="display:flex;align-items:center;gap:8px"><span style="color:var(--acc);display:flex">${ico('bank', 18)}</span>${k === '' ? 'Non précisée' : esc(names.get(k))}</b></div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
+    <div class="t"><b style="display:flex;align-items:center;gap:8px"><span style="color:var(--acc);display:flex">${ico('bank', 18)}</span>${k === '' ? 'Non précisée' : esc(names.get(k))}</b>${k === bankKey(SWEEP_POT) ? "<small>calculé par l'app, pas viré à la banque</small>" : ''}</div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
 
   const shown = f === null ? all : all.filter(l => l.key === f);
   const rows = shown.map(l => `<div class="row" ${l.auto ? '' : `data-editbank="${l.id}" style="cursor:pointer"`}>
     <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key && keys.length > 1 ? ' · ' + esc(names.get(l.key)) : ''}${l.kind === 'auto' ? ' · automatique' : l.auto ? ' · hors budget' : ''}</small></div>
     <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
-    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
-  return `<div class="months"><h1 style="margin:0">Économies</h1>
+    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}" aria-label="Supprimer">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
+  return `<div class="months"><h1 style="margin:0">Épargne</h1>
     ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ⇄</button>`}</div>
-  <div class="card hero"><div class="sub">Total des économies</div><div class="big ${cls(total)}">${eur(total)}</div>
-    ${S.fx ? `<div class="sub">≈ ${other(total)}</div>` : ''}</div>
+  <div class="card hero"><div class="sub">Total de l'épargne</div><div class="big ${cls(total)}" style="${fit(eur(total), 44, HERO)}">${eur(total)}</div>
+    ${other(total) ? `<div class="sub">≈ ${other(total)}</div>` : ''}</div>
   <div class="btns"><button data-act="savin">+ Ajouter</button><button class="sec" data-act="savout">− Retirer</button></div>
   ${keys.length > 1 ? `<h2>Par banque</h2><div class="card">${bankRows}</div>` : ''}
   <h2>Historique${f === null ? '' : ' · ' + (f === '' ? 'non précisée' : esc(names.get(f)))} ${f === null ? '' : '<button class="lnk" data-act="bankclear">tout voir</button>'}</h2><div class="card">${rows}</div>`;
@@ -593,15 +648,17 @@ function bankPicker(selected = '') {
   const bs = bankList(), none = !bs.length;
   return `<label>Banque où se trouve l'argent</label>
     ${none ? '' : `<select id="bp-sel"><option value="">Non précisée</option>${bs.map(b => `<option value="${esc(b)}" ${bankKey(b) === bankKey(selected) ? 'selected' : ''}>${esc(b)}</option>`).join('')}<option value="__new__">+ Nouvelle banque…</option></select>`}
-    <input id="bp-new" list="bank-suggest" placeholder="${none ? 'Choisis ou tape le nom de ta banque' : 'Nom de la nouvelle banque'}" style="display:${none ? 'block' : 'none'}">
+    <input id="bp-new" aria-label="Nom de la banque" list="bank-suggest" placeholder="${none ? 'Choisis ou tape le nom de ta banque' : 'Nom de la nouvelle banque'}" style="display:${none ? 'block' : 'none'}">
     <datalist id="bank-suggest">${BANK_SUGGEST.map(b => `<option value="${esc(b)}">`).join('')}</datalist>`;
 }
-function wireBankPicker() {
-  const sel = document.getElementById('bp-sel'), inp = document.getElementById('bp-new');
-  if (sel) sel.addEventListener('change', () => { inp.style.display = sel.value === '__new__' ? 'block' : 'none'; if (sel.value === '__new__') inp.focus(); });
-}
+document.addEventListener('change', e => {
+  if (e.target.id !== 'bp-sel') return;
+  const inp = e.target.parentElement.querySelector('#bp-new'), nw = e.target.value === '__new__';
+  inp.style.display = nw ? 'block' : 'none'; if (nw) inp.focus();
+});
 function readBankPicker() {
-  const sel = document.getElementById('bp-sel'), inp = document.getElementById('bp-new');
+  const root = document.getElementById('sheet') || document;      // le formulaire ouvert passe avant l'onglet Réglages derrière
+  const sel = root.querySelector('#bp-sel'), inp = root.querySelector('#bp-new');
   const typed = !sel || sel.value === '__new__';
   let bank = typed ? inp.value.trim() : sel.value;
   if (sel && sel.value === '__new__' && !bank) return { err: 'Indique le nom de la banque.' };
@@ -611,14 +668,13 @@ function readBankPicker() {
 function savForm(sign) {
   const inn = sign > 0, last = (S.sav.moves[0]?.bank || '').trim();
   const el = sheet(`<h3>${inn ? 'Ajouter de l\'argent' : 'Retirer de l\'argent'}</h3>
-    <label>Montant (€)</label><input id="s-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00">
+    <label>Montant (€)</label><input id="s-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00"><p class="note" id="s-amount-eq" style="margin:-4px 0 8px"></p>
     <label>${inn ? 'D\'où vient cet argent ? *' : 'Pour quelle raison ? *'}</label>
     <input id="s-label" placeholder="${inn ? 'ex : bourse, job en Suisse, cadeau' : 'ex : nouveau téléphone, voyage'}">
     ${bankPicker(last)}
     <label>Date</label><input id="s-date" type="date" value="${ymd(new Date())}">
     <p class="err" id="s-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
-  wireBankPicker();
   el.onclick = async e => {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
@@ -642,7 +698,6 @@ function editBank(id) {
   const el = sheet(`<h3>Banque de « ${esc(mv.label)} »</h3>${bankPicker(mv.bank || '')}
     <p class="err" id="s-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
-  wireBankPicker();
   el.onclick = async e => {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
@@ -656,14 +711,38 @@ function editBank(id) {
 }
 
 /* ---------- Feuille de saisie ---------- */
-function sheet(html) {
+function sheet(html, dirty = false) {
   closeSheet();
   const el = document.createElement('div'); el.className = 'sheet'; el.id = 'sheet';
-  el.innerHTML = `<div>${html}</div>`;
-  el.addEventListener('click', e => { if (e.target === el) closeSheet(); });
-  document.body.appendChild(el); return el;
+  el.innerHTML = `<div role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
+  const box = el.firstElementChild, h = box.querySelector('h3');
+  if (h) { h.id = 'sheet-t'; box.setAttribute('aria-labelledby', 'sheet-t'); }
+  // Relie chaque texte à son champ (lecteurs d'écran, et toucher le texte place le curseur).
+  box.querySelectorAll('label').forEach(l => {
+    if (l.htmlFor || l.querySelector('input')) return;
+    const n = l.nextElementSibling, f = n?.matches('input,select') ? n : n?.querySelector('input,select');
+    if (f?.id) l.htmlFor = f.id;
+  });
+  // Erreur + boutons toujours visibles en bas de la fenêtre.
+  const btns = [...box.children].filter(x => x.classList.contains('btns')).at(-1);
+  if (btns) {
+    const foot = document.createElement('div'), err = btns.previousElementSibling; foot.className = 'foot'; btns.before(foot);
+    if (err?.classList.contains('err')) { err.setAttribute('role', 'alert'); foot.append(err); }
+    foot.append(btns);
+  }
+  el.dirty = dirty; el.opener = document.activeElement;
+  el.addEventListener('input', () => { el.dirty = true; });
+  el.addEventListener('click', e => { if (e.target === el || e.target.dataset.a === 'cancel') { e.stopImmediatePropagation(); askClose(); } });
+  document.body.appendChild(el); $app.inert = true; box.focus({ preventScroll: true });
+  return el;
 }
-const closeSheet = () => document.getElementById('sheet')?.remove();
+function closeSheet() {
+  const el = document.getElementById('sheet'); if (!el) return;
+  el.done?.(); el.remove(); $app.inert = false;
+  if (el.opener?.isConnected) el.opener.focus({ preventScroll: true });
+}
+// Fermeture demandée par l'utilisateur : on ne perd pas une saisie sans prévenir.
+function askClose() { const el = document.getElementById('sheet'); if (el && (!el.dirty || confirm('Abandonner cette saisie ?'))) closeSheet(); }
 
 const withTimeout = (p, ms, msg) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(msg)), ms))]);
 
@@ -691,11 +770,13 @@ async function receiptToJpeg(file, max = 1280) {
 }
 const blobB64 = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(b); });
 
-async function uploadReceipt(blob) {
-  const path = `${S.user.id}/${Date.now()}.jpg`;
+// Renvoie { path } si la photo est en ligne, { net: true } si le réseau a coupé.
+async function uploadReceipt(blob, name = Date.now()) {
+  const path = `${S.user.id}/${name}.jpg`;
   const { error } = await sb.storage.from('receipts').upload(path, blob, { contentType: 'image/jpeg' });
-  if (error) { toast('Photo non enregistrée : ' + error.message); return null; }
-  return path;
+  if (!error || /exists|duplicate/i.test(error.message)) return { path };
+  if (isNet(error.message)) return { path: null, net: true };
+  toast('Photo non enregistrée : ' + error.message); return { path: null };
 }
 
 // Jeton de l'utilisateur : getSession() avec délai max, sinon lecture directe du stockage local.
@@ -728,17 +809,19 @@ async function scan(blob) {
   } catch (e) { return { error: `${e.name === 'AbortError' ? 'délai dépassé' : e.message} — étape : ${step}, ${Math.round((Date.now() - t0) / 1000)} s` }; }
 }
 
+// Sur l'accueil, on ajoute au jour affiché ; ailleurs, à aujourd'hui.
+const addDate = () => (S.tab === 'home' && S.day) || ymd(new Date());
 function pickAddType() {
   const el = sheet(`<h3>Ajouter</h3>
     <div class="btns" style="flex-direction:column">
       <button data-a="cam">📷 Photographier un ticket</button>
-      <button class="sec" data-a="pick">🖼 Choisir une photo</button>
-      <button class="sec" data-a="manual">✍️ Dépense</button>
-      <button class="sec" data-a="extra">💶 Rentrée d'argent</button></div>`);
+      <button class="sec" data-a="manual">✍️ Saisir une dépense</button>
+      <button class="sec" data-a="extra">💶 Rentrée d'argent</button>
+      <button class="sec" data-a="pick">🖼 Choisir une photo de ticket</button></div>`);
   el.onclick = e => {
     if (e.target === el) return closeSheet();
     const a = e.target.dataset.a; if (!a) return;
-    if (a === 'manual') return expenseForm({});
+    if (a === 'manual') return expenseForm({ date: addDate() });
     if (a === 'extra') return extraForm();
     document.getElementById(a === 'cam' ? 'cam' : 'pick').click();
   };
@@ -747,21 +830,20 @@ function pickAddType() {
 // Rentrée d'argent exceptionnelle (cadeau, remboursement, prime…) : une part va dans le budget, le reste dans les économies.
 function extraForm() {
   const el = sheet(`<h3>Rentrée d'argent</h3>
-    <label>Montant reçu (€)</label><input id="x-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00">
+    <label>Montant reçu (€)</label><input id="x-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00"><p class="note" id="x-amount-eq" style="margin:-4px 0 8px"></p>
     <label>D'où vient cet argent ? *</label><input id="x-label" placeholder="ex : anniversaire, remboursement, prime">
     <label>Part mise de côté : <b id="x-pct">0 %</b></label>
     <input id="x-range" type="range" min="0" max="100" step="1" value="0" style="width:100%;accent-color:var(--acc,#5b4bdb);margin:4px 0 8px">
     <input id="x-saved" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="ou un montant en €">
     <p class="note" id="x-split" style="margin:-4px 0 10px"></p>
     <div id="x-bank" style="display:none">${bankPicker((S.sav.moves[0]?.bank || '').trim())}</div>
-    <label>Date</label><input id="x-date" type="date" value="${ymd(new Date())}">
+    <label>Date</label><input id="x-date" type="date" value="${addDate()}">
     <p class="err" id="x-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
-  wireBankPicker();
   const $ = id => document.getElementById(id);
   const upd = () => {
     const t = num($('x-amount').value) || 0, sv = Math.min(t, num($('x-saved').value) || 0);
-    $('x-split').textContent = t > 0 ? `${eur(t - sv)} dans ton budget · ${eur(sv)} dans tes économies` : '';
+    $('x-split').textContent = t > 0 ? `${eur(t - sv)} dans ton budget · ${eur(sv)} dans ton épargne` : '';
     $('x-bank').style.display = sv > 0 ? 'block' : 'none';
   };
   // Curseur (pourcentage) et montant restent liés : modifier l'un met l'autre à jour.
@@ -831,31 +913,40 @@ async function rateToEur(cur, date) {
   } catch { return null; }
 }
 
-function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', date = ymd(new Date()), blob = null, source = 'manual', note = '', category = null, edit = null }) {
+const badAmount = cur => (DEC[cur] === 0 ? `Montant pas clair : écris-le sans virgule, ex. 1200 ${LOCS[cur]}` : 'Montant pas clair : écris par exemple 1200,50');
+// Taux du jour, ou à défaut le dernier connu (approx = date de ce taux).
+async function bestRate(cur, date) {
+  const r = await rateToEur(cur, date);
+  return r ? { rate: r } : S.fx?.[cur] ? { rate: 1 / S.fx[cur], approx: S.fx.date } : null;
+}
+
+function expenseForm({ amount = '', currency = curMode(), label = '', store = '', date = ymd(new Date()), blob = null, source = 'manual', note = '', category = null, edit = null }) {
   const off0 = !!edit?.off_budget, bank0 = edit?.bank || '';
   let cat = category || guessCat(label, store), picked = !!category;
   const el = sheet(`<h3>${edit ? 'Modifier la dépense' : source === 'ticket' ? 'Vérifie le ticket' : 'Dépense'}</h3>
     ${note ? `<p class="note">${esc(note)}</p>` : ''}
     <label>Montant</label>
     <div style="display:flex;gap:8px"><input id="f-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(amount)}">
-    <select id="f-cur" style="width:100px">${['EUR', 'JPY', 'MGA', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+    <select id="f-cur" aria-label="Monnaie" style="width:100px">${['EUR', 'JPY', 'MGA', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, métro, resto avec Léa" value="${esc(label)}">
-    <label>Catégorie</label><div class="cats" id="f-cats">${CATS.map(c => `<button type="button" data-cat="${c.k}" class="${c.k === cat ? 'on' : ''}">${c.e} ${c.n}</button>`).join('')}</div>
+    <label>Catégorie</label><div class="cats" id="f-cats" role="group" aria-label="Catégorie">${CATS.map(c => `<button type="button" data-cat="${c.k}" aria-pressed="${c.k === cat}" class="${c.k === cat ? 'on' : ''}">${c.e} ${c.n}</button>`).join('')}</div>
     ${source === 'ticket' || store ? `<label>Magasin</label>` : ''}<input id="f-store" value="${esc(store)}" ${source === 'ticket' || store ? '' : 'type="hidden"'}>
-    <label>Date</label><input id="f-date" type="date" value="${esc(date)}">
-    <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" ${off0 ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Hors budget (payé avec mes économies)</label>
+    <label for="f-date">Date${date !== ymd(new Date()) && !edit ? ` · ${dayLabel(date)}, pas aujourd'hui` : ''}</label><input id="f-date" type="date" value="${esc(date)}">
+    <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" ${off0 ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Hors budget (payé avec mon épargne)</label>
     ${bankList().length ? `<div id="f-bankbox" style="display:${off0 ? 'block' : 'none'}"><label>Quelle banque ?</label><select id="f-bank"><option value="">Non précisée</option>${bankList().map(b => `<option value="${esc(b)}" ${bankKey(b) === bankKey(bank0) ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>` : ''}
     <p class="err" id="f-err"></p>
-    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`, !!blob);
   const val = id => document.getElementById(id).value;
-  const showCat = () => document.querySelectorAll('#f-cats button').forEach(b => b.classList.toggle('on', b.dataset.cat === cat));
+  const showCat = () => document.querySelectorAll('#f-cats button').forEach(b => { const on = b.dataset.cat === cat; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   const updConv = async () => {
-    const cur = val('f-cur'), a = num(val('f-amount')), box = document.getElementById('f-conv');
-    if (!box) return;
-    if (cur === 'EUR' || !(a > 0)) return (box.textContent = '');
-    const rate = await rateToEur(cur, val('f-date') || ymd(new Date()));
-    box.textContent = rate ? `≈ ${eurX(a * rate)} · 1 € = ${(1 / rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}` : 'Taux indisponible';
+    const cur = val('f-cur'), a = num(val('f-amount'), cur), box = document.getElementById('f-conv');
+    // Le bouton répète le montant compris par l'app : on voit tout de suite une erreur de monnaie ou de virgule.
+    el.querySelector('[data-a="save"]').textContent = a > 0 ? 'Enregistrer ' + money(a, cur) : 'Enregistrer';
+    if (cur === 'EUR' || !(a > 0)) return (box.textContent = val('f-amount') && isNaN(a) ? badAmount(cur) : '');
+    const r = await bestRate(cur, val('f-date') || ymd(new Date()));
+    if (!el.isConnected || cur !== val('f-cur') || a !== num(val('f-amount'), cur)) return;      // la saisie a changé entre-temps
+    box.textContent = r ? `≈ ${eurX(a * r.rate)} · 1 € = ${(1 / r.rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}${r.approx ? ` · dernier taux connu (${dayLabel(r.approx)})` : ''}` : 'Taux indisponible';
   };
   ['f-amount', 'f-cur', 'f-date'].forEach(id => document.getElementById(id).addEventListener('input', updConv));
   document.getElementById('f-label').addEventListener('input', () => { if (!picked) { cat = guessCat(val('f-label'), val('f-store')); showCat(); } });
@@ -865,19 +956,20 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
     if (e.target.dataset.cat) { cat = cat === e.target.dataset.cat ? null : e.target.dataset.cat; picked = true; return showCat(); }
     if (e.target === el || e.target.dataset.a === 'cancel') return closeSheet();
     if (e.target.dataset.a !== 'save') return;
-    const orig = num(val('f-amount'));
     const cur = val('f-cur');
+    const orig = num(val('f-amount'), cur);
     const lbl = val('f-label').trim();
     const err = document.getElementById('f-err');
-    if (!(orig > 0)) return (err.textContent = 'Indique un montant.');
-    if (!lbl) return (err.textContent = 'La référence est obligatoire.');
+    const bad = (id, m) => { err.textContent = m; document.getElementById(id).focus(); };
+    if (!(orig > 0)) return bad('f-amount', val('f-amount') && isNaN(orig) ? badAmount(cur) : 'Indique un montant.');
+    if (!lbl) return bad('f-label', 'La référence est obligatoire.');
     e.target.disabled = true;
     const spent_on = val('f-date') || ymd(new Date());
     let amt;
     // Modification sans changer montant / monnaie / date : on garde le montant en € déjà enregistré.
     if (edit && orig === +(edit.original_amount ?? edit.amount) && cur === (edit.original_currency || 'EUR') && spent_on === edit.spent_on) amt = +edit.amount;
     else {
-      const rate = await rateToEur(cur, spent_on) || (S.fx?.[cur] ? 1 / S.fx[cur] : null);   // hors connexion : dernier taux connu
+      const rate = (await bestRate(cur, spent_on))?.rate;
       if (!rate) { e.target.disabled = false; return (err.textContent = 'Taux de change indisponible, réessaie ou saisis en €.'); }
       amt = Math.round(orig * rate * 100) / 100;
     }
@@ -896,12 +988,22 @@ function expenseForm({ amount = '', currency = 'EUR', label = '', store = '', da
       closeSheet(); toast('Dépense modifiée'); return refresh();
     }
     const rec = { id: uid(), source, ...fields };
-    const queue = () => { setQ([...getQ(), { ...rec, receipt_path: null }]); closeSheet(); toast('Enregistrée hors connexion : elle partira dès que le réseau revient'); render(); };
+    const queue = async () => {
+      const item = { ...rec, receipt_path: rec.receipt_path || null };
+      let photo = '';
+      if (blob && !item.receipt_path) {
+        // La photo attend aussi sur le téléphone ; si la place manque, on le dit.
+        try { setQ([...getQ(), { ...item, _photo: 'data:image/jpeg;base64,' + await blobB64(blob) }]); photo = ' avec sa photo'; }
+        catch { setQ([...getQ(), item]); photo = ' sans la photo, garde ton ticket'; }
+      } else setQ([...getQ(), item]);
+      closeSheet(); toast(`En attente de réseau${photo}`); render();
+    };
     if (!navigator.onLine) return queue();
-    rec.receipt_path = blob ? await uploadReceipt(blob) : null;
+    if (blob) { const up = await uploadReceipt(blob, rec.id); if (up.net) return queue(); rec.receipt_path = up.path; }
+    else rec.receipt_path = null;
     const { error } = await sb.from('expenses').insert(rec);
     if (error) { if (isNet(error.message)) return queue(); e.target.disabled = false; return (err.textContent = error.message); }
-    closeSheet(); toast('Dépense ajoutée'); await refresh();
+    closeSheet(); toast(spent_on === ymd(new Date()) ? 'Dépense ajoutée' : 'Dépense ajoutée au ' + dayLabel(spent_on)); await refresh();
   };
 }
 const editExpense = id => {
@@ -912,17 +1014,20 @@ const editExpense = id => {
 
 async function handlePhoto(file) {
   if (!file) return;
-  const el = sheet('<h3>Lecture du ticket…</h3><p class="note">Quelques secondes.</p>');
+  const el = sheet('<h3>Lecture du ticket…</h3><p class="note">Quelques secondes.</p><div class="btns"><button class="sec" data-a="cancel">Annuler</button><button class="sec" data-a="hand">Saisir à la main</button></div>');
+  let blob = null;
+  el.onclick = e => { if (e.target.dataset.a === 'hand') expenseForm({ blob, source: blob ? 'ticket' : 'manual' }); };
   try {
-    const blob = await receiptToJpeg(file);
+    blob = await receiptToJpeg(file);
     const r = await scan(blob);
-    closeSheet();
+    if (!el.isConnected) return;                              // lecture abandonnée : on ne remplace pas ce qui est à l'écran
     if (r && r.total) {
-      expenseForm({ amount: r.total, currency: ['EUR', 'JPY', 'MGA', 'USD', 'CHF'].includes(r.currency) ? r.currency : 'EUR', label: r.label || '', store: r.store || '', category: r.category || null, date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
+      const known = !!LOCS[r.currency];
+      expenseForm({ amount: String(r.total).replace('.', ','), ...(known ? { currency: r.currency } : { note: 'Monnaie non reconnue : vérifie-la.' }), label: r.label || '', store: r.store || '', category: r.category || null, date: r.date && r.date <= ymd(new Date()) ? r.date : ymd(new Date()), blob, source: 'ticket' });
     } else {
       expenseForm({ blob, source: 'ticket', note: `Lecture automatique impossible (${r?.error || 'ticket illisible'}) : saisis le montant à la main.` });
     }
-  } catch (e) { closeSheet(); expenseForm({ source: 'manual', note: `Photo non lue (${e.message}) : saisis la dépense à la main.` }); }
+  } catch (e) { if (el.isConnected) expenseForm({ source: 'manual', note: `Photo non lue (${e.message}) : saisis la dépense à la main.` }); }
 }
 
 // Charges fixes / revenus. Chaque changement s'applique « à partir d'une date » : le passé ne bouge pas.
@@ -934,7 +1039,7 @@ function lineForm(tbl, row = {}) {
   const isFixed = tbl === 'fixed_expenses';
   const el = sheet(`<h3>${row.id ? 'Modifier' : isFixed ? 'Nouvelle charge / facture' : 'Nouveau revenu'}</h3>
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
-    <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}">
+    <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}"><p class="note" id="l-amount-eq" style="margin:-4px 0 8px"></p>
     ${dateField('l-from', row.id ? defaultFrom() : S.month, row.id ? 'Nouveau montant à partir du' : 'À partir du')}
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
     <p class="err" id="l-err"></p>
@@ -943,16 +1048,25 @@ function lineForm(tbl, row = {}) {
   const input = document.getElementById('pick');
   const onFile = async () => {
     const f = input.files[0]; input.value = ''; input.onchange = null; if (!f) return;
-    document.getElementById('l-ph').textContent = 'Lecture…';
-    blob = await receiptToJpeg(f);
+    const ph = document.getElementById('l-ph'), am = document.getElementById('l-amount'), nm = document.getElementById('l-label');
+    ph.textContent = 'Lecture…'; el.dirty = true;
+    try { blob = await receiptToJpeg(f); } catch { ph.textContent = 'Photo non lue, saisis le montant.'; return; }
     const r = await scan(blob);
-    document.getElementById('l-ph').textContent = r?.total ? 'Facture lue, vérifie le montant.' : 'Photo jointe, saisis le montant.';
-    if (r?.total) {
-      const rate = await rateToEur(r.currency || 'EUR', r.date || ymd(new Date()));
-      document.getElementById('l-amount').value = rate ? Math.round(r.total * rate * 100) / 100 : r.total;
+    if (!el.isConnected) return;
+    if (!r?.total) ph.textContent = 'Photo jointe, saisis le montant.';
+    else {
+      // Le champ est en euros : sans conversion sûre, on le laisse vide plutôt que d'y mettre des yens.
+      const known = !!LOCS[r.currency], c = known && await bestRate(r.currency, r.date || ymd(new Date()));
+      if (!el.isConnected) return;
+      const read = known ? money(r.total, r.currency) : r.total + ' (monnaie non reconnue)';
+      am.value = c ? String(Math.round(r.total * c.rate * 100) / 100).replace('.', ',') : '';
+      am.dispatchEvent(new Event('input', { bubbles: true }));
+      ph.textContent = !c ? `${read} lus, conversion indisponible : saisis le montant en euros.`
+        : `${read} lus${r.currency === 'EUR' ? '' : ' ≈ ' + eurX(r.total * c.rate)}${c.approx ? ' (dernier taux connu)' : ''} : vérifie le montant.`;
     }
-    if (r && !document.getElementById('l-label').value) document.getElementById('l-label').value = r.store || r.label || '';
+    if (r && !nm.value) nm.value = r.store || r.label || '';
   };
+  el.done = () => { input.onchange = null; };
   el.onclick = async e => {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') { input.onchange = null; return closeSheet(); }
@@ -974,7 +1088,7 @@ function lineForm(tbl, row = {}) {
       }
     } else {
       const rec = { label, amount, month: S.month, starts_on: from > S.month ? from : null };
-      if (isFixed && blob) rec.receipt_path = await uploadReceipt(blob);
+      if (isFixed && blob) rec.receipt_path = (await uploadReceipt(blob)).path;
       res = await sb.from(tbl).insert(rec);
     }
     if (res.error) { e.target.disabled = false; return (document.getElementById('l-err').textContent = res.error.message); }
@@ -1003,11 +1117,45 @@ function deleteLine(tbl, row) {
 /* ---------- Actions ---------- */
 async function refresh(month) { await load(month); if (S.tab === 'recap') await loadRecap(); if (S.tab === 'sav') await loadSavings(); render(); }
 
+// Graphique : jour choisi au toucher, en glissant le doigt, ou avec les flèches du clavier.
+function showBar(x) {
+  document.querySelectorAll('#chart [data-b]').forEach(r => r.classList.toggle('sel', r.dataset.b === x.date));
+  document.getElementById('barinfo').innerHTML = `${dayLabel(x.date)} : <b class="${cls(x.avail)}">${signed(x.avail)}</b> en fin de journée · dépensé ${eur(x.spent)}`;
+}
+document.addEventListener('touchmove', e => {
+  const ch = e.target.closest?.('#chart'); if (!ch) return;
+  const px = e.touches[0].clientX, hit = [...ch.querySelectorAll('[data-bar]')].find(r => { const b = r.getBoundingClientRect(); return px >= b.left && px < b.right; });
+  const x = hit && !ch.querySelector(`[data-b="${hit.dataset.bar}"].sel`) && calc().series.find(z => z.date === hit.dataset.bar);
+  if (x) showBar(x);
+}, { passive: true });
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && document.getElementById('sheet')) return askClose();
+  if (e.target.id !== 'chart' || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const ser = calc().series, i = ser.findIndex(z => z.date === document.querySelector('#chart .sel')?.dataset.b), x = ser[i + (e.key === 'ArrowLeft' ? -1 : 1)];
+  if (x) { e.preventDefault(); showBar(x); }
+});
+
+// Suppression : on n'annonce « supprimé » que si le serveur l'a confirmé.
+async function remove(tbl, id) {
+  const { error } = navigator.onLine ? await sb.from(tbl).delete().eq('id', id) : { error: { message: 'network' } };
+  if (error) toast(isNet(error.message) ? "Pas de connexion : rien n'a été supprimé" : 'Suppression impossible : ' + error.message);
+  return !error;
+}
+// Nouveau compte en cours de mois : revenus et charges ne comptent qu'à partir d'aujourd'hui.
+async function restartToday() {
+  const today = ymd(new Date());
+  for (const tbl of ['income', 'fixed_expenses']) {
+    const { error } = await sb.from(tbl).update({ starts_on: today }).eq('month', S.month).or('starts_on.is.null,starts_on.lt.' + today);
+    if (error) { toast('Erreur : ' + error.message); return refresh(); }
+  }
+  toast("Budget compté à partir d'aujourd'hui"); return refresh();
+}
+
 document.addEventListener('click', async e => {
   const bar = e.target.closest('[data-bar]');
   if (bar && S.user) {
     const x = calc().series.find(z => z.date === bar.dataset.bar);
-    if (x) document.getElementById('barinfo').innerHTML = `${dayLabel(x.date)} : <b class="${cls(x.avail)}">${signed(x.avail)}</b> en fin de journée · dépensé ${eur(x.spent)}`;
+    if (x) showBar(x);
     return;
   }
   const t = e.target.closest('button,[data-openmonth],[data-bank],[data-edit],[data-editbank],[data-exp]'); if (!t || !S.user) return;
@@ -1027,16 +1175,19 @@ document.addEventListener('click', async e => {
   if (d.act === 'pushtest') return pushTest();
   if (d.act === 'togglemonth') { S.showMonth = !S.showMonth; return render(); }
   if (d.act === 'today') return refresh(thisMonth());
-  if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée des économies.')) {
+  if (d.act === 'keepstart') { localStorage.setItem('start:' + S.user.id, '1'); return render(); }
+  if (d.act === 'restart') { t.disabled = true; return restartToday(); }
+  if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée de l\'épargne.')) {
     const x = S.extras.find(r => r.id === d.delextra);
-    await sb.from('extra_income').delete().eq('id', d.delextra);
-    if (x?.savings_move_id) await sb.from('savings_moves').delete().eq('id', x.savings_move_id);
-    toast('Supprimée'); await refresh(); return loadSavings();
+    if (!await remove('extra_income', d.delextra)) return;
+    if (!x?.savings_move_id || await remove('savings_moves', x.savings_move_id)) toast('Supprimée');
+    else toast("Rentrée supprimée, mais pas la part mise de côté : retire-la dans Épargne");
+    await refresh(); return loadSavings();
   }
   if (d.editbank) return editBank(d.editbank);
   if (d.act === 'savin') return savForm(1);
   if (d.act === 'savout') return savForm(-1);
-  if (d.delsav && confirm('Supprimer ce mouvement ?')) { await sb.from('savings_moves').delete().eq('id', d.delsav); toast('Supprimé'); return refresh(); }
+  if (d.delsav && confirm('Supprimer ce mouvement ?')) { if (!await remove('savings_moves', d.delsav)) return; toast('Supprimé'); return refresh(); }
   if (d.act === 'add') return pickAddType();
   if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'LOC' : 'EUR'); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
@@ -1048,7 +1199,8 @@ document.addEventListener('click', async e => {
   if (d.openmonth) return refresh(d.openmonth);
   if (d.delexp && confirm('Supprimer cette dépense ?')) {
     if (getQ().some(x => x.id === d.delexp)) { setQ(getQ().filter(x => x.id !== d.delexp)); toast('Supprimée'); return render(); }
-    await sb.from('expenses').delete().eq('id', d.delexp); toast('Supprimée'); return refresh(); }
+    if (!await remove('expenses', d.delexp)) return;
+    toast('Supprimée'); return refresh(); }
   if (d.del) { const [tbl, id] = d.del.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return row && deleteLine(tbl, row); }
   if (d.edit) { const [tbl, id] = d.edit.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return lineForm(tbl, row); }
   if (d.receipt) {

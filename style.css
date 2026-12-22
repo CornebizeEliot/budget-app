@@ -53,3 +53,16 @@ nav button{flex:1;padding:6px 0;font-size:11px;min-width:0}nav .plus{flex:0 0 56
 
 .cats{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}.cats button{padding:7px 10px;font-size:13px;background:#eef0f4;color:#333;border:0;border-radius:99px;width:auto;flex:0 0 auto}
 .cats button.on{background:var(--acc,#5b4bdb);color:#fff}
+
+/* v27 : lisibilité, petits écrans, accessibilité */
+.ok{color:#15803d}.big.ok{color:var(--ok)}
+.big,.row .a{font-variant-numeric:tabular-nums}.big{white-space:nowrap}
+.grid .card{padding:16px 10px}.del{color:var(--mute)!important}
+nav{left:50%;right:auto;transform:translateX(-50%);width:100%;max-width:520px}
+nav .side{flex:1 1 0;min-width:0;display:flex}nav .side button{padding:6px 0}
+@media(max-width:350px){nav .side button{font-size:10px}}
+.sheet>div{padding-bottom:0;outline:0}
+.foot{position:sticky;bottom:0;background:#fff;padding:10px 0 calc(env(safe-area-inset-bottom) + 16px);z-index:1}
+.foot .err{margin:0;min-height:0}.foot .err:not(:empty){margin-bottom:8px}
+#chart{touch-action:pan-y;outline-offset:4px}#chart .sel{stroke:var(--ink);stroke-width:1.5}
+.grid{margin-bottom:12px}
