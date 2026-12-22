@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v29';
+const VERSION = 'v30';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -255,11 +255,11 @@ function monthNav() {
 
 /* ---------- Catégories ---------- */
 const CATS = [                                                   // k = nom de l'icône, c = couleur
-  { k: 'courses', n: 'Courses', c: '#2f6f52' }, { k: 'resto', n: 'Resto', c: '#b5562b' }, { k: 'transport', n: 'Transport', c: '#35609c' },
-  { k: 'sorties', n: 'Sorties', c: '#7a4a83' }, { k: 'shopping', n: 'Shopping', c: '#a8476a' }, { k: 'maison', n: 'Maison', c: '#8a6a3b' },
-  { k: 'sante', n: 'Santé', c: '#a63d3d' }, { k: 'abonnements', n: 'Abonnements', c: '#3a7f8c' }, { k: 'autre', n: 'Autre', c: '#7b8494' },
+  { k: 'courses', n: 'Courses', c: '#15803d' }, { k: 'resto', n: 'Resto', c: '#c2410c' }, { k: 'transport', n: 'Transport', c: '#1d4ed8' },
+  { k: 'sorties', n: 'Sorties', c: '#a21caf' }, { k: 'shopping', n: 'Shopping', c: '#be185d' }, { k: 'maison', n: 'Maison', c: '#92400e' },
+  { k: 'sante', n: 'Santé', c: '#b91c1c' }, { k: 'abonnements', n: 'Abonnements', c: '#0e7490' }, { k: 'autre', n: 'Autre', c: '#4b5563' },
 ];
-const badge = icon => `<span class="badge">${ico(icon, 22)}</span>`;
+const badge = (icon, c) => `<span class="badge" style="color:${c};background:${c}18">${ico(icon, 19)}</span>`;
 const catOf = e => CATS.find(c => c.k === e?.category) || CATS.at(-1);
 // Devine la catégorie d'après la référence / le magasin (on peut toujours la changer).
 const CAT_WORDS = {
@@ -278,12 +278,12 @@ const allItems = () => [...S.extras.map(x => ({ ...x, _extra: true, spent_on: x.
 function expenseRows(list, showDate = true) {
   if (!list.length) return '<p class="note">Rien pour le moment.</p>';
   return list.map(e => {
-    if (e._extra) return `<div class="row">${badge('moneyin')}
+    if (e._extra) return `<div class="row">${badge('moneyin', '#15803d')}
     <div class="t"><b>${esc(e.label)}</b><small>${showDate ? dayLabel(e.spent_on) + ' · ' : ''}rentrée${+e.saved ? ` · ${eur(+e.saved)} mis de côté` : ''}</small></div>
     <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`;
     const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && ico('clock', 13) + ' en attente',
       e.original_currency && e.original_currency !== curMode() && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
-    return `<div class="row" data-exp="${e.id}" style="cursor:pointer">${badge(catOf(e).k)}
+    return `<div class="row" data-exp="${e.id}" style="cursor:pointer">${badge(catOf(e).k, catOf(e).c)}
     <div class="t"><b>${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() !== 'EUR' && e.original_currency === curMode() ? locX(e.original_amount) : eur(e.amount)}</div>
     ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">${ico('receipt', 20)}</button>` : ''}
@@ -403,7 +403,7 @@ function catBreakdown() {
   const tot = list.reduce((t, e) => t + +e.amount, 0), by = new Map();
   list.forEach(e => { const c = catOf(e); by.set(c, (by.get(c) || 0) + +e.amount); });
   const rows = [...by].sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="catrow">
-    <div class="row" style="border:0;padding:6px 0 4px">${badge(c.k)}<div class="t"><b>${c.n}</b></div><div class="a">${eur(v)} <small style="color:var(--mute)">${Math.round(v / tot * 100)} %</small></div></div>
+    <div class="row" style="border:0;padding:6px 0 4px">${badge(c.k, c.c)}<div class="t"><b>${c.n}</b></div><div class="a">${eur(v)} <small style="color:var(--mute)">${Math.round(v / tot * 100)} %</small></div></div>
     <div class="bar" style="margin:0 0 6px"><i style="width:${(v / tot * 100).toFixed(1)}%;background:${c.c}"></i></div></div>`).join('');
   const off = allExp().filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0);
   return `<h2>Par catégorie</h2><div class="card">${rows}${off > 0.004 ? `<p class="note" style="margin:8px 0 0">${eur(off)} payés avec ton épargne, non comptés ici.</p>` : ''}</div>`;
