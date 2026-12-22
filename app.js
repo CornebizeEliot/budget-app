@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v27';
+const VERSION = 'v28';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -27,6 +27,23 @@ const ICONS = {
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
   wallet: '<path d="M3 7a2 2 0 0 1 2-2h12v3"/><path d="M3 7v11a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-9a1 1 0 0 0-1-1H5a2 2 0 0 1-2-2z"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  close: '<path d="M7 7l10 10M17 7 7 17"/>',
+  swap: '<path d="M4 9h15l-4-4M20 15H5l4 4"/>',
+  clock: '<circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/>',
+  camera: '<path d="M4 8h3l1.5-2.5h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.5" cy="10" r="1.5"/><path d="M4 17l5-4 3 2.5 4-4 5 4.5"/>',
+  pencil: '<path d="M4 20l1-4L16 5l3 3L8 19zM14 7l3 3"/>',
+  moneyin: '<path d="M12 3v10M8 9.5l4 4 4-4"/><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/>',
+  // catégories
+  courses: '<path d="M3 4h2.2l2.3 11h10.2l2-8H6"/><circle cx="9" cy="19.3" r="1.3"/><circle cx="16.3" cy="19.3" r="1.3"/>',
+  resto: '<path d="M3.5 11.5h17a8.5 8.5 0 0 1-5.5 8H9a8.5 8.5 0 0 1-5.5-8z"/><path d="M8 11.5l9-8.5M12.5 11.5 20 4.5"/>',
+  transport: '<rect x="5" y="3" width="14" height="13.5" rx="3"/><path d="M5 10.5h14M9 16.5 7 20.5M15 16.5l2 4M8.7 13.5h.1M15.2 13.5h.1"/>',
+  sorties: '<path d="M4 7h16v3.2a1.8 1.8 0 0 0 0 3.6V17H4v-3.2a1.8 1.8 0 0 0 0-3.6z"/><path d="M14 9.5v1M14 13.5v1"/>',
+  shopping: '<path d="M5.5 8h13l1 12h-15z"/><path d="M8.5 10.5V7a3.5 3.5 0 0 1 7 0v3.5"/>',
+  maison: '<path d="M6 11V8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v3"/><path d="M4 11a2 2 0 0 1 2 2v1.5h12V13a2 2 0 1 1 4 0v4.5H2V13a2 2 0 0 1 2-2z"/><path d="M5 17.5v2M19 17.5v2"/>',
+  sante: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M12 8.5v7M8.5 12h7"/>',
+  abonnements: '<path d="M5 11a7 7 0 0 1 12-4l2 2M19 4.5V9h-4.5M19 13a7 7 0 0 1-12 4l-2-2M5 19.5V15h4.5"/>',
+  autre: '<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>',
   bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
 };
 const ico = (n, sz = 24) => `<svg class="ico" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -193,7 +210,7 @@ async function flushQueue() {
   if (sent) toast(sent > 1 ? sent + ' dépenses envoyées' : 'Dépense envoyée');
   return sent > 0;
 }
-const statusChip = () => { const n = getQ().length; return !navigator.onLine || n ? `<p class="note" style="text-align:center;margin:-4px 0 10px">${!navigator.onLine ? 'Hors connexion' : ''}${!navigator.onLine && n ? ' · ' : ''}${n ? '⏳ ' + n + ' en attente d\'envoi' : ''}</p>` : ''; };
+const statusChip = () => { const n = getQ().length; return !navigator.onLine || n ? `<p class="note" style="text-align:center;margin:-4px 0 10px">${!navigator.onLine ? 'Hors connexion' : ''}${!navigator.onLine && n ? ' · ' : ''}${n ? ico('clock', 13) + ' ' + n + ' en attente d\'envoi' : ''}</p>` : ''; };
 
 const inBudget = () => allExp().filter(e => !e.off_budget);
 const calc = () => compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras, S.rules);
@@ -233,15 +250,16 @@ function monthNav() {
   const cur = S.month === thisMonth();
   return `<div class="months"><button data-act="prev" aria-label="Mois précédent">‹</button><b>${monthName(S.month)}</b>
   <button data-act="next" aria-label="Mois suivant" ${cur ? 'disabled style="opacity:.2"' : ''}>›</button>
-  ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ⇄</button>`}</div>`;
+  ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ${ico('swap', 15)}</button>`}</div>`;
 }
 
 /* ---------- Catégories ---------- */
-const CATS = [
-  { k: 'courses', n: 'Courses', e: '🛒' }, { k: 'resto', n: 'Resto', e: '🍜' }, { k: 'transport', n: 'Transport', e: '🚇' },
-  { k: 'sorties', n: 'Sorties', e: '🎉' }, { k: 'shopping', n: 'Shopping', e: '🛍️' }, { k: 'maison', n: 'Maison', e: '🏠' },
-  { k: 'sante', n: 'Santé', e: '💊' }, { k: 'abonnements', n: 'Abonnements', e: '📱' }, { k: 'autre', n: 'Autre', e: '📦' },
+const CATS = [                                                   // k = nom de l'icône, c = couleur
+  { k: 'courses', n: 'Courses', c: '#15803d' }, { k: 'resto', n: 'Resto', c: '#c2410c' }, { k: 'transport', n: 'Transport', c: '#1d4ed8' },
+  { k: 'sorties', n: 'Sorties', c: '#a21caf' }, { k: 'shopping', n: 'Shopping', c: '#be185d' }, { k: 'maison', n: 'Maison', c: '#92400e' },
+  { k: 'sante', n: 'Santé', c: '#b91c1c' }, { k: 'abonnements', n: 'Abonnements', c: '#0e7490' }, { k: 'autre', n: 'Autre', c: '#4b5563' },
 ];
+const badge = (icon, c) => `<span class="badge" style="color:${c};background:${c}18">${ico(icon, 19)}</span>`;
 const catOf = e => CATS.find(c => c.k === e?.category) || CATS.at(-1);
 // Devine la catégorie d'après la référence / le magasin (on peut toujours la changer).
 const CAT_WORDS = {
@@ -260,16 +278,16 @@ const allItems = () => [...S.extras.map(x => ({ ...x, _extra: true, spent_on: x.
 function expenseRows(list, showDate = true) {
   if (!list.length) return '<p class="note">Rien pour le moment.</p>';
   return list.map(e => {
-    if (e._extra) return `<div class="row">
+    if (e._extra) return `<div class="row">${badge('moneyin', '#15803d')}
     <div class="t"><b>${esc(e.label)}</b><small>${showDate ? dayLabel(e.spent_on) + ' · ' : ''}rentrée${+e.saved ? ` · ${eur(+e.saved)} mis de côté` : ''}</small></div>
-    <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}" aria-label="Supprimer">✕</button></div>`;
-    const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && '⏳ en attente',
+    <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`;
+    const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && ico('clock', 13) + ' en attente',
       e.original_currency && e.original_currency !== curMode() && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
-    return `<div class="row" data-exp="${e.id}" style="cursor:pointer">
-    <div class="t"><b>${catOf(e).e} ${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
+    return `<div class="row" data-exp="${e.id}" style="cursor:pointer">${badge(catOf(e).k, catOf(e).c)}
+    <div class="t"><b>${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() !== 'EUR' && e.original_currency === curMode() ? locX(e.original_amount) : eur(e.amount)}</div>
-    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">🧾</button>` : ''}
-    <button class="del" data-delexp="${e.id}" aria-label="Supprimer">✕</button></div>`;
+    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">${ico('receipt', 20)}</button>` : ''}
+    <button class="del" data-delexp="${e.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`;
   }).join('');
 }
 
@@ -296,7 +314,7 @@ function viewHome() {
     <div class="btns"><button class="sec" data-act="keepstart">Garder</button><button data-act="restart">Partir d'aujourd'hui</button></div></div>` : ''}
   <div class="${anim}">
   <div class="card hero" style="position:relative">
-    ${LOC() === 'EUR' ? '' : `<button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curSym()} ⇄</button>`}
+    ${LOC() === 'EUR' ? '' : `<button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curSym()} ${ico('swap', 15)}</button>`}
     <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
     <div class="big ${cls(c.availEnd)}" style="${fit(big, 44, HERO)}">${big}</div>
     ${isToday && c.availEnd < -0.005 && c.tomorrow !== null ? `<div class="sub"><b>Dépassement du jour · demain : ${eur(c.tomorrow)}</b></div>` : ''}
@@ -323,8 +341,8 @@ function viewFixed() {
   const part = r => Math.abs(counted(r) - r.amount) > 0.005 ? `compté ce mois : ${eur(counted(r))}` : '';
   const rows = (list, tbl) => list.map(r => `<div class="row" data-edit="${tbl}:${r.id}" style="cursor:pointer;${activeOn(r, c.day) ? '' : 'opacity:.5'}">
     <div class="t"><b>${esc(r.label)}</b>${period(r) || part(r) ? `<small>${[period(r), part(r)].filter(Boolean).join(' · ')}</small>` : ''}</div><div class="a">${eur(r.amount)}</div>
-    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}" aria-label="Voir la facture">🧾</button>` : ''}
-    <button class="del" data-del="${tbl}:${r.id}" aria-label="Supprimer">✕</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
+    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}" aria-label="Voir la facture">${ico('receipt', 20)}</button>` : ''}
+    <button class="del" data-del="${tbl}:${r.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
   return `${monthNav()}
   <div class="card">
     <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(tot(S.income))}</div></div>
@@ -385,8 +403,8 @@ function catBreakdown() {
   const tot = list.reduce((t, e) => t + +e.amount, 0), by = new Map();
   list.forEach(e => { const c = catOf(e); by.set(c, (by.get(c) || 0) + +e.amount); });
   const rows = [...by].sort((a, b) => b[1] - a[1]).map(([c, v]) => `<div class="catrow">
-    <div class="row" style="border:0;padding:6px 0 4px"><div class="t"><b>${c.e} ${c.n}</b></div><div class="a">${eur(v)} <small style="color:var(--mute)">${Math.round(v / tot * 100)} %</small></div></div>
-    <div class="bar" style="margin:0 0 6px"><i style="width:${(v / tot * 100).toFixed(1)}%;background:var(--acc)"></i></div></div>`).join('');
+    <div class="row" style="border:0;padding:6px 0 4px">${badge(c.k, c.c)}<div class="t"><b>${c.n}</b></div><div class="a">${eur(v)} <small style="color:var(--mute)">${Math.round(v / tot * 100)} %</small></div></div>
+    <div class="bar" style="margin:0 0 6px"><i style="width:${(v / tot * 100).toFixed(1)}%;background:${c.c}"></i></div></div>`).join('');
   const off = allExp().filter(e => e.off_budget).reduce((t, e) => t + +e.amount, 0);
   return `<h2>Par catégorie</h2><div class="card">${rows}${off > 0.004 ? `<p class="note" style="margin:8px 0 0">${eur(off)} payés avec ton épargne, non comptés ici.</p>` : ''}</div>`;
 }
@@ -545,7 +563,7 @@ function passwordForm() {
 }
 
 function renderLogin(msg = '') {
-  $app.innerHTML = `<form class="login" id="lf"><h1>💶 Budget</h1>
+  $app.innerHTML = `<form class="login" id="lf"><h1>${ico('wallet', 30)} Budget</h1>
   <label for="em">Email</label><input id="em" type="email" autocomplete="email">
   <label for="pw">Mot de passe (8 caractères min.)</label><input id="pw" type="password" autocomplete="current-password">
   <p class="err" id="err" role="alert">${esc(msg)}</p>
@@ -631,9 +649,9 @@ function viewSavings() {
   const rows = shown.map(l => `<div class="row" ${l.auto ? '' : `data-editbank="${l.id}" style="cursor:pointer"`}>
     <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key && keys.length > 1 ? ' · ' + esc(names.get(l.key)) : ''}${l.kind === 'auto' ? ' · automatique' : l.auto ? ' · hors budget' : ''}</small></div>
     <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
-    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}" aria-label="Supprimer">✕</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
+    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}" aria-label="Supprimer">${ico('close', 18)}</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
   return `<div class="months"><h1 style="margin:0">Épargne</h1>
-    ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ⇄</button>`}</div>
+    ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ${ico('swap', 15)}</button>`}</div>
   <div class="card hero"><div class="sub">Total de l'épargne</div><div class="big ${cls(total)}" style="${fit(eur(total), 44, HERO)}">${eur(total)}</div>
     ${other(total) ? `<div class="sub">≈ ${other(total)}</div>` : ''}</div>
   <div class="btns"><button data-act="savin">+ Ajouter</button><button class="sec" data-act="savout">− Retirer</button></div>
@@ -814,10 +832,10 @@ const addDate = () => (S.tab === 'home' && S.day) || ymd(new Date());
 function pickAddType() {
   const el = sheet(`<h3>Ajouter</h3>
     <div class="btns" style="flex-direction:column">
-      <button data-a="cam">📷 Photographier un ticket</button>
-      <button class="sec" data-a="manual">✍️ Saisir une dépense</button>
-      <button class="sec" data-a="extra">💶 Rentrée d'argent</button>
-      <button class="sec" data-a="pick">🖼 Choisir une photo de ticket</button></div>`);
+      <button data-a="cam">${ico('camera', 20)} Photographier un ticket</button>
+      <button class="sec" data-a="manual">${ico('pencil', 20)} Saisir une dépense</button>
+      <button class="sec" data-a="extra">${ico('moneyin', 20)} Rentrée d'argent</button>
+      <button class="sec" data-a="pick">${ico('image', 20)} Choisir une photo de ticket</button></div>`);
   el.onclick = e => {
     if (e.target === el) return closeSheet();
     const a = e.target.dataset.a; if (!a) return;
@@ -930,7 +948,7 @@ function expenseForm({ amount = '', currency = curMode(), label = '', store = ''
     <select id="f-cur" aria-label="Monnaie" style="width:100px">${['EUR', 'JPY', 'MGA', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, métro, resto avec Léa" value="${esc(label)}">
-    <label>Catégorie</label><div class="cats" id="f-cats" role="group" aria-label="Catégorie">${CATS.map(c => `<button type="button" data-cat="${c.k}" aria-pressed="${c.k === cat}" class="${c.k === cat ? 'on' : ''}">${c.e} ${c.n}</button>`).join('')}</div>
+    <label>Catégorie</label><div class="cats" id="f-cats" role="group" aria-label="Catégorie">${CATS.map(c => `<button type="button" data-cat="${c.k}" aria-pressed="${c.k === cat}" class="${c.k === cat ? 'on' : ''}">${ico(c.k, 17)} ${c.n}</button>`).join('')}</div>
     ${source === 'ticket' || store ? `<label>Magasin</label>` : ''}<input id="f-store" value="${esc(store)}" ${source === 'ticket' || store ? '' : 'type="hidden"'}>
     <label for="f-date">Date${date !== ymd(new Date()) && !edit ? ` · ${dayLabel(date)}, pas aujourd'hui` : ''}</label><input id="f-date" type="date" value="${esc(date)}">
     <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" ${off0 ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Hors budget (payé avec mon épargne)</label>
@@ -1041,7 +1059,7 @@ function lineForm(tbl, row = {}) {
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
     <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}"><p class="note" id="l-amount-eq" style="margin:-4px 0 8px"></p>
     ${dateField('l-from', row.id ? defaultFrom() : S.month, row.id ? 'Nouveau montant à partir du' : 'À partir du')}
-    ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">📷 Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
+    ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">${ico('camera', 20)} Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
     <p class="err" id="l-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   let blob = null;
