@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v31';
+const VERSION = 'v32';
 const fromReset = /type=recovery/.test(location.hash), badLink = /error(_code)?=/.test(location.hash);   // retour du lien « mot de passe oublié »
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
@@ -113,15 +113,18 @@ async function ensureMonth(month) {
   const pm = [li.data[0]?.month, lf.data[0]?.month].filter(Boolean).sort().at(-1);
   if (pm) {
     const [a, b] = await Promise.all([
-      sb.from('income').select('label,amount').eq('month', pm).is('ends_on', null),
-      sb.from('fixed_expenses').select('label,amount').eq('month', pm).is('ends_on', null),
+      sb.from('income').select('id,label,amount').eq('month', pm).is('ends_on', null),
+      sb.from('fixed_expenses').select('id,label,amount').eq('month', pm).is('ends_on', null),
     ]);
     if (a.error || b.error) return;
+    // Même identifiant pour une même ligne copiée : deux appareils ouverts en même temps ne créent pas de doublon.
+    const copy = rows => Promise.all(rows.map(async r => ({ ...r, id: await stableId(r.id + '|' + month), month })));
+    const put = async (tbl, rows) => sb.from(tbl).upsert(await copy(rows), { onConflict: 'id', ignoreDuplicates: true }).select('id');
     // Tout ou rien : si les charges ne passent pas, on retire les revenus copiés et on réessaiera au prochain lancement.
-    const ins = a.data.length ? await sb.from('income').insert(a.data.map(r => ({ ...r, month }))).select('id') : { data: [] };
+    const ins = a.data.length ? await put('income', a.data) : { data: [] };
     if (ins.error) return;
     if (b.data.length) {
-      const r = await sb.from('fixed_expenses').insert(b.data.map(r => ({ ...r, month })));
+      const r = await put('fixed_expenses', b.data);
       if (r.error && ins.data.length) await sb.from('income').delete().in('id', ins.data.map(x => x.id));
     }
   }
@@ -142,7 +145,7 @@ function hydrate() {
   try {
     const c = JSON.parse(localStorage.getItem(cacheKey()) || 'null');
     if (!c || c.m !== S.month) return false;
-    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; S.extras = c.extras || []; S.rules = c.rules || []; if (c.sav) S.sav = c.sav; return true;
+    S.income = c.income; S.fixed = c.fixed; S.expenses = c.expenses; S.extras = c.extras || []; S.rules = c.rules || []; if (c.sav) S.sav = c.sav; S.synced = true; return true;
   } catch { return false; }
 }
 let loadId = 0;
@@ -159,6 +162,7 @@ async function load(requestedMonth) {
   const key = user + ':' + m;
   if (initializing.has(key)) await initializing.get(key);
   if (stale()) return;
+  if (!navigator.onLine) return;                                 // hors connexion : on garde ce qui est affiché
   const closing = m === thisMonth() ? loadClose() : null;
   let [i, f, e, x, rl] = await fetchMonth(m, next);
   if (stale()) return;
@@ -176,7 +180,7 @@ async function load(requestedMonth) {
   // Attendre les bonnes données avant de changer le mois affiché, y compris hors ligne.
   if (!requestedMonth && m !== S.month && (S.day || document.getElementById('sheet'))) return;
   if (requestedMonth) S.day = m === thisMonth() ? null : addDaysStr(next, -1);
-  S.month = m;
+  S.month = m; S.synced = true;
   S.income = i.data; S.fixed = f.data; S.expenses = e.data; S.extras = x.error ? [] : x.data; S.rules = rl.error ? S.rules : rl.data;
   if (m === thisMonth()) saveCache();
   await closing;
@@ -184,6 +188,7 @@ async function load(requestedMonth) {
 
 async function loadRecap() {
   const rk = 'r:' + S.user?.id;
+  if (!navigator.onLine) { try { S.recap = JSON.parse(localStorage.getItem(rk) || '[]'); } catch {} return; }
   const [i, f, e, x] = await Promise.all([
     all(() => sb.from('income').select('month,amount,starts_on,ends_on')), all(() => sb.from('fixed_expenses').select('month,amount,starts_on,ends_on')),
     all(() => sb.from('expenses').select('spent_on,amount,off_budget')),
@@ -209,29 +214,40 @@ const CLOSE_FROM = '2026-12-01';                               // premier mois c
 const mois = m => MOIS[parse(m).getMonth()], de = m => (/^[ao]/.test(mois(m)) ? "d'" : 'de ') + mois(m);
 async function loadClose() {
   const prev = shiftMonth(thisMonth(), -1), user = S.user?.id;
-  if (prev < CLOSE_FROM || (S.user?.user_metadata?.closed || '') >= prev) { S.close = null; return; }
+  const md = S.user?.user_metadata || {}, done = (md.closed || '') >= prev;
+  // Déjà choisi : on ne regarde de nouveau que si un reste a été reporté (une dépense notée après coup peut le changer).
+  if (prev < CLOSE_FROM || (done && !(md.closed === prev && md.closedLeft != null))) { S.close = null; return; }
   const [i, f, e, x, rl] = await fetchMonth(prev, thisMonth());
   if (user !== S.user?.id || [i, f, e, x, rl].some(r => r.error)) return;
   if (!i.data.length && !f.data.length && !e.data.length && !x.data.length) { S.close = null; return; }
   const wait = getQ().filter(r => r.spent_on >= prev && r.spent_on < thisMonth());
   const left = Math.round(compute(prev, ymd(new Date()), i.data, f.data, [...wait, ...e.data].filter(r => !r.off_budget), null, x.data, rl.data).remaining * 100) / 100;
+  if (done) { const diff = Math.round((left - md.closedLeft) * 100) / 100; S.close = Math.abs(diff) >= 0.5 ? { month: prev, left, was: md.closedLeft, diff, how: md.closedHow, n: md.closedN || 0 } : null; return; }
   S.close = Math.abs(left) >= 0.5 ? { month: prev, left } : null;
 }
 function closeCard() {
   const c = S.close; if (!c) return '';
+  if (c.diff) {
+    const d = eur(Math.abs(c.diff)), up = c.diff > 0, sav = c.how === 'save', M = mois(c.month);
+    const had = c.was < 0 ? `Tu avais reporté un dépassement de ${eur(-c.was)} sur ${mois(S.month)}` : sav ? `Tu avais mis ${eur(c.was)} de côté` : `Tu avais ajouté ${eur(c.was)} à ${mois(S.month)}`;
+    const real = c.left < 0 ? `mais ${M} finit en fait avec un dépassement de ${eur(-c.left)}` : up ? `mais il restait en fait ${eur(c.left)}` : `mais il ne restait que ${eur(c.left)}`;
+    return `<div class="card ask"><b>${up ? `${cap(M)} a changé après coup` : `Tu as noté une dépense ${de(c.month)} après coup`}</b>
+    <p class="note">${had}, ${real}.</p>
+    <div class="btns"><button data-act="closefix">${up ? 'Ajouter' : 'Retirer'} ${d} ${sav ? (up ? "à l'épargne" : "de l'épargne") : (up ? 'à ' + mois(S.month) : de(S.month))}</button><button class="sec" data-act="closekeep">Ne rien changer</button></div></div>`;
+  }
   return `<div class="card ask"><b>${c.left > 0 ? `Il te restait ${eur(c.left)} en ${mois(c.month)}` : `Tu as dépassé de ${eur(-c.left)} en ${mois(c.month)}`}</b>
     <p class="note">${c.left > 0 ? 'Que veux-tu en faire ?' : `Tu peux le retirer du budget ${de(S.month)}, ou repartir de zéro.`}</p>
     <div class="btns">${c.left > 0 ? `<button data-act="closeadd">Ajouter à ${mois(S.month)}</button><button class="sec" data-act="closesave">Mettre de côté</button>`
       : `<button data-act="closeadd">Reporter sur ${mois(S.month)}</button>`}<button class="sec" data-act="closeskip">${c.left > 0 ? 'Ignorer' : 'Repartir de zéro'}</button></div></div>`;
 }
-// Même identifiant pour un même mois : deux appuis, ou deux téléphones, ne créent jamais deux lignes.
-async function closeId(month) {
-  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(S.user.id + '|' + month))).slice(0, 16);
+// Même identifiant pour une même clé : deux appuis, ou deux téléphones, ne créent jamais deux lignes.
+async function stableId(key) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(S.user.id + '|' + key))).slice(0, 16);
   h[6] = (h[6] & 15) | 64; h[8] = (h[8] & 63) | 128;
   return [...h].map(b => b.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
-async function closed(month) {
-  const { data, error } = await sb.auth.updateUser({ data: { closed: month } });       // retenu sur le compte, donc valable sur tous les appareils
+async function closed(month, left = null, how = null, n = 0) {
+  const { data, error } = await sb.auth.updateUser({ data: { closed: month, closedLeft: left, closedHow: how, closedN: n } });       // retenu sur le compte, donc valable sur tous les appareils
   if (error) return toast('Choix non enregistré : ' + (isNet(error.message) ? 'pas de connexion' : error.message));
   S.user = data.user; S.close = null; return true;
 }
@@ -240,17 +256,36 @@ async function closeMonth(how) {
   if (!navigator.onLine) { toast('Pas de connexion : réessaie quand le réseau revient'); return render(); }
   const { data: me, error: off } = await sb.auth.getUser();
   if (off) { toast('Pas de connexion : réessaie quand le réseau revient'); return render(); }
+  if (c.diff) return adjustClose(c, how, me.user);
   if ((me.user.user_metadata?.closed || '') >= c.month) { S.user = me.user; S.close = null; toast('Déjà choisi sur un autre appareil'); return refresh(); }
-  const id = await closeId(c.month);
-  if (how === 'save') return savForm(1, { id, amount: c.left, label: 'Reste ' + de(c.month), after: () => closed(c.month) });
+  const id = await stableId(c.month);
+  if (how === 'save') return savForm(1, { id, amount: c.left, label: 'Reste ' + de(c.month), after: () => closed(c.month, c.left, 'save') });
   if (how === 'add') {
     const today = ymd(new Date());                             // compté à partir d'aujourd'hui : les jours passés ne bougent pas
     const { error } = c.left > 0 ? await sb.from('extra_income').insert({ id, amount: c.left, saved: 0, label: 'Reste ' + de(c.month), received_on: today })
       : await sb.from('expenses').insert({ id, amount: -c.left, label: 'Dépassement ' + de(c.month), category: 'autre', source: 'manual', spent_on: today });
     if (error && error.code !== '23505') { toast('Erreur : ' + error.message); return render(); }
   }
-  if (await closed(c.month)) toast(how === 'skip' ? `${mois(S.month)[0].toUpperCase() + mois(S.month).slice(1)} repart de zéro` : c.left > 0 ? 'Ajouté à ton budget' : 'Dépassement reporté');
+  if (await (how === 'add' ? closed(c.month, c.left, 'add') : closed(c.month))) toast(how === 'skip' ? `${mois(S.month)[0].toUpperCase() + mois(S.month).slice(1)} repart de zéro` : c.left > 0 ? 'Ajouté à ton budget' : 'Dépassement reporté');
   return refresh();
+}
+
+// Le mois terminé a changé après le choix : la différence est une nouvelle ligne datée d'aujourd'hui, les jours passés ne bougent pas.
+async function adjustClose(c, how, user) {
+  const md = user.user_metadata || {};
+  if (md.closed !== c.month || md.closedLeft !== c.was || (md.closedN || 0) !== c.n) { S.user = user; S.close = null; toast('Déjà choisi sur un autre appareil'); return refresh(); }
+  if (how === 'fix') {
+    const id = await stableId(`${c.month}|${c.n + 1}`), today = ymd(new Date()), label = 'Ajustement ' + de(c.month);
+    let r;
+    if (c.how === 'save') {
+      const { data } = await sb.from('savings_moves').select('bank').eq('id', await stableId(c.month)).maybeSingle();
+      r = await sb.from('savings_moves').insert({ id, amount: c.diff, label, bank: data?.bank ?? null, moved_on: today });
+    } else r = c.diff > 0 ? await sb.from('extra_income').insert({ id, amount: c.diff, saved: 0, label, received_on: today })
+      : await sb.from('expenses').insert({ id, amount: -c.diff, label, category: 'autre', source: 'manual', spent_on: today });
+    if (r.error && r.error.code !== '23505') { toast('Erreur : ' + r.error.message); return render(); }
+  }
+  if (await closed(c.month, c.left, c.how, c.n + 1)) toast(how === 'fix' ? 'Ajustement fait' : 'Rien n\'a changé');
+  await refresh(); if (c.how === 'save') loadSavings();
 }
 
 /* ---------- Dépenses fréquentes ---------- */
@@ -265,7 +300,7 @@ async function loadRecent() {
 // Les 4 références les plus utilisées ; le montant n'est proposé que s'il était identique les deux dernières fois.
 function frequent() {
   const m = new Map();
-  (S.recent || []).forEach(e => { const k = e.label.trim().toLowerCase(); if (/^dépassement d/.test(k)) return; if (!m.has(k)) m.set(k, []); m.get(k).push(e); });
+  (S.recent || []).forEach(e => { const k = e.label.trim().toLowerCase(); if (/^(dépassement|ajustement) d/.test(k)) return; if (!m.has(k)) m.set(k, []); m.get(k).push(e); });
   const paid = e => (e.original_amount ?? e.amount) + (e.original_currency || 'EUR');
   return [...m.values()].sort((a, b) => b.length - a.length).slice(0, 4).map(l => ({ ...l[0], same: l.length > 1 && paid(l[0]) === paid(l[1]) }));
 }
@@ -294,6 +329,8 @@ async function flushQueue() {
     if (S.user?.id !== user) return false;
     if (error && error.code !== '23505') { if (!isNet(error.message)) toast('Dépense non envoyée : ' + error.message); break; }   // 23505 = déjà envoyée
     setQ(getQ().filter(x => x.id !== r.id)); sent++;
+    // Reste visible en attendant la relecture complète.
+    if (r.spent_on >= S.month && r.spent_on < shiftMonth(S.month, 1) && !S.expenses.some(x => x.id === r.id)) S.expenses = [r, ...S.expenses];
   }
   if (sent) toast(sent > 1 ? sent + ' dépenses envoyées' : 'Dépense envoyée');
   return sent > 0;
@@ -304,9 +341,30 @@ const inBudget = () => allExp().filter(e => !e.off_budget);
 const calc = () => compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget(), S.day, S.extras, S.rules);
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
-function go(dir) { const c = calc(), d = dir < 0 ? c.prev : c.next; if (!d) return; S.day = d === ymd(new Date()) ? null : d; S.dir = dir; render(); }
+// Au bord du mois, les flèches passent au mois voisin (pas avant la création du compte, ni après aujourd'hui).
+const edge = dir => (dir < 0 ? (S.month > monthKey(new Date(S.user.created_at || Date.now())) ? shiftMonth(S.month, -1) : null) : S.month < thisMonth() ? shiftMonth(S.month, 1) : null);
+let moving = false;
+async function go(dir) {
+  const c = calc(); let d = dir < 0 ? c.prev : c.next;
+  if (!d) {
+    const m = edge(dir); if (!m || moving) return;
+    if (!navigator.onLine) return toast('Pas de connexion : ce mois ne peut pas être affiché');
+    moving = true; try { await load(m); } finally { moving = false; }
+    if (S.month !== m) return;
+    d = dir < 0 ? addDaysStr(shiftMonth(m, 1), -1) : m;
+  }
+  S.day = d === ymd(new Date()) ? null : d; S.dir = dir; render();
+}
 const cap = t => t[0].toUpperCase() + t.slice(1);
 const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(ymd(new Date()), -1) ? 'Hier' : dayLabel(d);
+
+// Date très éloignée (plus d'un mois en avant, plus d'un an en arrière) : sans doute une faute de frappe, on demande de confirmer.
+function farDate(btn, date, before) {
+  const t = ymd(new Date());
+  if (date === before || (date <= addDaysStr(t, 31) && date >= addDaysStr(t, -366)) || btn.dataset.far === date) return '';
+  btn.dataset.far = date;
+  return `Vérifie la date : ${parse(date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}. Si elle est bonne, touche encore Enregistrer.`;
+}
 
 /* ---------- Rendu ---------- */
 function render() {
@@ -392,14 +450,15 @@ function viewHome() {
   const fresh = isToday && c.carry > 0.5 && !items.length && (S.user.created_at || '') >= S.month && !localStorage.getItem('start:' + S.user.id);
   const big = eur(c.availEnd), wk = eur(c.weekLeft), mo = eur(c.remaining);
   return `<div class="daynav">
-    <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
+    <button data-act="dprev" ${c.prev || edge(-1) ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
     <div>${near ? `<b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small>` : `<b>${cap(parse(c.day).toLocaleDateString('fr-FR', { weekday: 'long' }))}</b><small>${parse(c.day).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}</small>`}</div>
-    <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
+    <button data-act="dnext" ${c.next || edge(1) ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
     <button class="gear" data-tab="set" aria-label="Réglages">${ico('gear', 23)}</button>
   </div>
   ${statusChip()}
   ${isToday ? closeCard() : ''}
-  ${!S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
+  ${!S.income.length && !S.fixed.length && !S.synced ? `<div class="card"><b>Budget pas encore chargé</b>
+    <p class="note" style="margin:6px 0 0">Il s'affichera au retour du réseau. Tu peux déjà noter tes dépenses avec +.</p></div>` : !S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
     <p class="note" style="margin:6px 0 12px">Ajoute d'abord tes revenus et tes charges fixes.</p>
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
   ${fresh ? `<div class="card"><b>Tu commences aujourd'hui ?</b>
@@ -841,8 +900,10 @@ function savForm(sign, o = {}) {
     if (!(amt > 0)) return (err.textContent = 'Indique un montant.');
     if (!label) return (err.textContent = inn ? "Indique d'où vient l'argent." : 'Indique la raison.');
     const b = readBankPicker(); if (b.err) return (err.textContent = b.err);
-    e.target.disabled = true;
-    const rec = { amount: sign * amt, label, bank: b.bank, moved_on: document.getElementById('s-date').value || ymd(new Date()) };
+    const moved_on = document.getElementById('s-date').value || ymd(new Date()), far = farDate(e.target, moved_on, ed?.moved_on);
+    if (far) return (err.textContent = far);
+    err.textContent = ''; e.target.disabled = true;
+    const rec = { amount: sign * amt, label, bank: b.bank, moved_on };
     const { error } = ed ? await sb.from('savings_moves').update(rec).eq('id', ed.id) : await sb.from('savings_moves').insert(o.id ? { id: o.id, ...rec } : rec);
     if (error && !(o.id && error.code === '23505')) { e.target.disabled = false; return (err.textContent = isNet(error.message) ? 'Pas de connexion : réessaie quand le réseau revient.' : error.message); }
     if (o.after && !await o.after()) { e.target.disabled = false; return; }
@@ -1038,8 +1099,9 @@ function extraForm(ed = null) {
     if (!navigator.onLine) return (err.textContent = 'Pas de connexion : réessaie quand le réseau revient.');
     let bank = null;
     if (saved > 0) { const b = readBankPicker(); if (b.err) return (err.textContent = b.err); bank = b.bank; }
-    e.target.disabled = true;
-    const date = $('x-date').value || ymd(new Date());
+    const date = $('x-date').value || ymd(new Date()), far = farDate(e.target, date, ed?.received_on);
+    if (far) return (err.textContent = far);
+    err.textContent = ''; e.target.disabled = true;
     const fail = x => { e.target.disabled = false; err.textContent = isNet(x.message) ? 'Pas de connexion : réessaie quand le réseau revient.' : x.message; };
     if (ed) {
       const old = ed.savings_move_id; let mid = old;
@@ -1173,8 +1235,9 @@ function expenseForm({ amount = '', currency = curMode(), label = '', store = ''
     const bad = (id, m) => { err.textContent = m; document.getElementById(id).focus(); };
     if (!(orig > 0)) return bad('f-amount', val('f-amount') && isNaN(orig) ? badAmount(cur) : 'Indique un montant.');
     if (!lbl) return bad('f-label', 'La référence est obligatoire.');
-    e.target.disabled = true;
-    const spent_on = val('f-date') || ymd(new Date());
+    const spent_on = val('f-date') || ymd(new Date()), far = farDate(e.target, spent_on, edit?.spent_on);
+    if (far) { document.getElementById('f-more').hidden = false; document.getElementById('f-sum').setAttribute('aria-expanded', true); return bad('f-date', far); }
+    err.textContent = ''; e.target.disabled = true;
     let amt;
     // Modification sans changer montant / monnaie / date : on garde le montant en € déjà enregistré.
     if (edit && orig === +(edit.original_amount ?? edit.amount) && cur === (edit.original_currency || 'EUR') && spent_on === edit.spent_on) amt = +edit.amount;
@@ -1472,19 +1535,33 @@ async function forceUpdate() {
 
 /* ---------- Démarrage ---------- */
 // Important : ne jamais appeler la base (await) directement dans ce callback, sinon supabase-js se bloque.
+// Compte gardé sur le téléphone. Une vraie déconnexion l'efface ; une simple coupure de réseau, non.
+const storedUser = () => { try { return JSON.parse(localStorage.getItem(`sb-${new URL(SUPABASE_URL).hostname.split('.')[0]}-auth-token`))?.user || null; } catch { return null; } };
+// Sans réseau, la session peut mettre plus d'une minute à répondre : on affiche tout de suite la dernière copie.
+function early(force) {
+  if (S.ready || S.user || fromReset || badLink) return;
+  const u = storedUser(); if (!u?.id) return;
+  S.user = u;
+  if (!hydrate() && !force && navigator.onLine) { S.user = null; return; }
+  try { S.recent = JSON.parse(localStorage.getItem('c:f:' + u.id) || '[]'); } catch {}
+  S.early = true; S.loaded = true; render();
+}
+early(); setTimeout(() => early(true), 4000);
 sb.auth.onAuthStateChange((_ev, session) => {
-  const was = S.user?.id, first = !S.ready; S.ready = true; S.user = session?.user ?? null;
+  if (!session && storedUser()) return early(true);              // pas de réponse du serveur : on reste connecté, la suite viendra avec le réseau
+  const was = S.early ? null : S.user?.id, first = !S.ready; S.ready = true; S.early = false; S.user = session?.user ?? null;
   if (!first && S.user?.id === was) return;
   setTimeout(async () => {
+    const shown = S.loaded && S.user && document.getElementById('sheet');   // une saisie a commencé sur la copie : on ne la dérange pas
     S.loaded = false;
     if (S.user) {
-      S.month = thisMonth(); S.day = null; loadFx();
+      if (!shown) { S.month = thisMonth(); S.day = null; } loadFx();
       loadRecent();
       if (hydrate()) { S.loaded = true; render(); }          // affichage instantané des dernières données
       const sv = loadSavings(); await load(); S.loaded = true; render(); if (fromReset && first) passwordForm(true); sv.then(() => { if (S.tab === 'sav') render(); });
       return;
     }
-    S.close = null; S.recent = [];
+    S.close = null; S.recent = []; S.synced = false;
     for (const k of Object.keys(localStorage)) if (/^[cr]:/.test(k)) localStorage.removeItem(k);
     renderLogin(badLink && first ? 'Lien expiré ou déjà utilisé : redemande-en un avec « Mot de passe oublié ? ».' : '');
     if (badLink) history.replaceState(null, '', location.pathname);
