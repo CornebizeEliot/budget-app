@@ -1,4 +1,4 @@
-const C = 'budget-v30';
+const C = 'budget-v31';
 const SHELL = ['./', 'index.html', 'app.js', 'config.js', 'calc.js', 'vendor/supabase.js', 'style.css', 'manifest.webmanifest', 'icon-192.png'];
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
@@ -17,7 +17,7 @@ self.addEventListener('activate', e => {
 // Cache d'abord (démarrage instantané), mise à jour en arrière-plan : la version suivante s'applique au lancement d'après.
 self.addEventListener('fetch', e => {
   const u = new URL(e.request.url);
-  if (e.request.method !== 'GET' || u.origin !== location.origin) return;
+  if (e.request.method !== 'GET' || u.origin !== location.origin || u.searchParams.has('maj')) return;
   e.respondWith(caches.open(C).then(async c => {
     const hit = await c.match(e.request, { ignoreSearch: true });
     const net = fetch(e.request, { cache: 'no-cache' }).then(r => { if (r.ok) c.put(e.request, r.clone()); return r; }).catch(() => hit);

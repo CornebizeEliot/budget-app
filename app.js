@@ -2,7 +2,8 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v30';
+const VERSION = 'v31';
+const fromReset = /type=recovery/.test(location.hash), badLink = /error(_code)?=/.test(location.hash);   // retour du lien « mot de passe oublié »
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
 const eurX = n => { n = Number(n) || 0; if (Math.abs(n) < 0.005) n = 0; return n.toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }); };
@@ -44,6 +45,7 @@ const ICONS = {
   sante: '<rect x="4" y="4" width="16" height="16" rx="4.5"/><path d="M12 8.5v7M8.5 12h7"/>',
   abonnements: '<path d="M5 11a7 7 0 0 1 12-4l2 2M19 4.5V9h-4.5M19 13a7 7 0 0 1-12 4l-2-2M5 19.5V15h4.5"/>',
   autre: '<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>',
+  down: '<path d="M6 9.5l6 6 6-6"/>',
   bank: '<path d="M3 10 12 4l9 6"/><path d="M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 20h18"/>',
 };
 const ico = (n, sz = 24) => `<svg class="ico" width="${sz}" height="${sz}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n]}</svg>`;
@@ -88,6 +90,16 @@ const S = { day: null, dir: 0, fx: (() => { try { return JSON.parse(localStorage
 const thisMonth = () => monthKey(new Date());
 
 /* ---------- Données ---------- */
+// Le serveur renvoie 1000 lignes au plus par demande : on lit la suite tant qu'il y en a.
+async function all(query) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await query().order('id').range(from, from + 999);
+    if (error) return { data: null, error };
+    out.push(...data);
+    if (data.length < 1000) return { data: out, error: null };
+  }
+}
 // Nouveau mois : on recopie revenus + charges du dernier mois connu.
 async function ensureMonth(month) {
   const [{ data: i }, { data: f }] = await Promise.all([
@@ -95,15 +107,23 @@ async function ensureMonth(month) {
     sb.from('fixed_expenses').select('id').eq('month', month).limit(1),
   ]);
   if (i?.length || f?.length) return;
-  const { data: prev } = await sb.from('income').select('month').lt('month', month).order('month', { ascending: false }).limit(1);
-  if (prev?.length) {
-    const pm = prev[0].month;
-    const [{ data: pi }, { data: pf }] = await Promise.all([
+  const last = tbl => sb.from(tbl).select('month').lt('month', month).order('month', { ascending: false }).limit(1);
+  const [li, lf] = await Promise.all([last('income'), last('fixed_expenses')]);
+  if (li.error || lf.error) return;
+  const pm = [li.data[0]?.month, lf.data[0]?.month].filter(Boolean).sort().at(-1);
+  if (pm) {
+    const [a, b] = await Promise.all([
       sb.from('income').select('label,amount').eq('month', pm).is('ends_on', null),
       sb.from('fixed_expenses').select('label,amount').eq('month', pm).is('ends_on', null),
     ]);
-    if (pi?.length) await sb.from('income').insert(pi.map(r => ({ ...r, month })));
-    if (pf?.length) await sb.from('fixed_expenses').insert(pf.map(r => ({ ...r, month })));
+    if (a.error || b.error) return;
+    // Tout ou rien : si les charges ne passent pas, on retire les revenus copiés et on réessaiera au prochain lancement.
+    const ins = a.data.length ? await sb.from('income').insert(a.data.map(r => ({ ...r, month }))).select('id') : { data: [] };
+    if (ins.error) return;
+    if (b.data.length) {
+      const r = await sb.from('fixed_expenses').insert(b.data.map(r => ({ ...r, month })));
+      if (r.error && ins.data.length) await sb.from('income').delete().in('id', ins.data.map(x => x.id));
+    }
   }
   // Nouveau compte : on part de zéro, chacun saisit ses propres revenus et charges.
 }
@@ -111,7 +131,7 @@ async function ensureMonth(month) {
 const fetchMonth = (m, next) => Promise.all([
   sb.from('income').select('*').eq('month', m).order('created_at'),
   sb.from('fixed_expenses').select('*').eq('month', m).order('created_at'),
-  sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false }),
+  all(() => sb.from('expenses').select('*').gte('spent_on', m).lt('spent_on', next).order('spent_on', { ascending: false }).order('created_at', { ascending: false })),
   sb.from('extra_income').select('*').gte('received_on', m).lt('received_on', next).order('received_on', { ascending: false }),
   sb.from('save_rules').select('*').order('starts_on'),
 ]);
@@ -139,6 +159,7 @@ async function load(requestedMonth) {
   const key = user + ':' + m;
   if (initializing.has(key)) await initializing.get(key);
   if (stale()) return;
+  const closing = m === thisMonth() ? loadClose() : null;
   let [i, f, e, x, rl] = await fetchMonth(m, next);
   if (stale()) return;
   // Mois courant vide : on recopie le mois précédent, puis on relit (rare ; évite 2 requêtes à chaque ouverture).
@@ -158,14 +179,15 @@ async function load(requestedMonth) {
   S.month = m;
   S.income = i.data; S.fixed = f.data; S.expenses = e.data; S.extras = x.error ? [] : x.data; S.rules = rl.error ? S.rules : rl.data;
   if (m === thisMonth()) saveCache();
+  await closing;
 }
 
 async function loadRecap() {
   const rk = 'r:' + S.user?.id;
   const [i, f, e, x] = await Promise.all([
-    sb.from('income').select('month,amount,starts_on,ends_on'), sb.from('fixed_expenses').select('month,amount,starts_on,ends_on'),
-    sb.from('expenses').select('spent_on,amount,off_budget'),
-    sb.from('extra_income').select('received_on,amount'),
+    all(() => sb.from('income').select('month,amount,starts_on,ends_on')), all(() => sb.from('fixed_expenses').select('month,amount,starts_on,ends_on')),
+    all(() => sb.from('expenses').select('spent_on,amount,off_budget')),
+    all(() => sb.from('extra_income').select('received_on,amount')),
   ]);
   if (i.error || f.error || e.error) { try { S.recap = JSON.parse(localStorage.getItem(rk) || '[]'); } catch {} return; }   // hors connexion : dernière version connue
   const by = {};
@@ -180,6 +202,72 @@ async function loadRecap() {
     return { month: x.month, budget: c.budget, spent: c.spent, fixed: c.totalFixed, off: x.off, n: x.n, saved: c.saved, swept: c.swept, end: c.series.at(-1)?.date || x.month };
   }).sort((a, b) => b.month.localeCompare(a.month));
   try { localStorage.setItem(rk, JSON.stringify(S.recap)); } catch {}
+}
+
+/* ---------- Changement de mois : que faire de ce qui restait (ou du dépassement) ? Rien ne se fait sans un choix. ---------- */
+const CLOSE_FROM = '2026-12-01';                               // premier mois concerné
+const mois = m => MOIS[parse(m).getMonth()], de = m => (/^[ao]/.test(mois(m)) ? "d'" : 'de ') + mois(m);
+async function loadClose() {
+  const prev = shiftMonth(thisMonth(), -1), user = S.user?.id;
+  if (prev < CLOSE_FROM || (S.user?.user_metadata?.closed || '') >= prev) { S.close = null; return; }
+  const [i, f, e, x, rl] = await fetchMonth(prev, thisMonth());
+  if (user !== S.user?.id || [i, f, e, x, rl].some(r => r.error)) return;
+  if (!i.data.length && !f.data.length && !e.data.length && !x.data.length) { S.close = null; return; }
+  const wait = getQ().filter(r => r.spent_on >= prev && r.spent_on < thisMonth());
+  const left = Math.round(compute(prev, ymd(new Date()), i.data, f.data, [...wait, ...e.data].filter(r => !r.off_budget), null, x.data, rl.data).remaining * 100) / 100;
+  S.close = Math.abs(left) >= 0.5 ? { month: prev, left } : null;
+}
+function closeCard() {
+  const c = S.close; if (!c) return '';
+  return `<div class="card ask"><b>${c.left > 0 ? `Il te restait ${eur(c.left)} en ${mois(c.month)}` : `Tu as dépassé de ${eur(-c.left)} en ${mois(c.month)}`}</b>
+    <p class="note">${c.left > 0 ? 'Que veux-tu en faire ?' : `Tu peux le retirer du budget ${de(S.month)}, ou repartir de zéro.`}</p>
+    <div class="btns">${c.left > 0 ? `<button data-act="closeadd">Ajouter à ${mois(S.month)}</button><button class="sec" data-act="closesave">Mettre de côté</button>`
+      : `<button data-act="closeadd">Reporter sur ${mois(S.month)}</button>`}<button class="sec" data-act="closeskip">${c.left > 0 ? 'Ignorer' : 'Repartir de zéro'}</button></div></div>`;
+}
+// Même identifiant pour un même mois : deux appuis, ou deux téléphones, ne créent jamais deux lignes.
+async function closeId(month) {
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(S.user.id + '|' + month))).slice(0, 16);
+  h[6] = (h[6] & 15) | 64; h[8] = (h[8] & 63) | 128;
+  return [...h].map(b => b.toString(16).padStart(2, '0')).join('').replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+}
+async function closed(month) {
+  const { data, error } = await sb.auth.updateUser({ data: { closed: month } });       // retenu sur le compte, donc valable sur tous les appareils
+  if (error) return toast('Choix non enregistré : ' + (isNet(error.message) ? 'pas de connexion' : error.message));
+  S.user = data.user; S.close = null; return true;
+}
+async function closeMonth(how) {
+  const c = S.close; if (!c) return;
+  if (!navigator.onLine) { toast('Pas de connexion : réessaie quand le réseau revient'); return render(); }
+  const { data: me, error: off } = await sb.auth.getUser();
+  if (off) { toast('Pas de connexion : réessaie quand le réseau revient'); return render(); }
+  if ((me.user.user_metadata?.closed || '') >= c.month) { S.user = me.user; S.close = null; toast('Déjà choisi sur un autre appareil'); return refresh(); }
+  const id = await closeId(c.month);
+  if (how === 'save') return savForm(1, { id, amount: c.left, label: 'Reste ' + de(c.month), after: () => closed(c.month) });
+  if (how === 'add') {
+    const today = ymd(new Date());                             // compté à partir d'aujourd'hui : les jours passés ne bougent pas
+    const { error } = c.left > 0 ? await sb.from('extra_income').insert({ id, amount: c.left, saved: 0, label: 'Reste ' + de(c.month), received_on: today })
+      : await sb.from('expenses').insert({ id, amount: -c.left, label: 'Dépassement ' + de(c.month), category: 'autre', source: 'manual', spent_on: today });
+    if (error && error.code !== '23505') { toast('Erreur : ' + error.message); return render(); }
+  }
+  if (await closed(c.month)) toast(how === 'skip' ? `${mois(S.month)[0].toUpperCase() + mois(S.month).slice(1)} repart de zéro` : c.left > 0 ? 'Ajouté à ton budget' : 'Dépassement reporté');
+  return refresh();
+}
+
+/* ---------- Dépenses fréquentes ---------- */
+async function loadRecent() {
+  const k = 'c:f:' + S.user.id;
+  try { S.recent = JSON.parse(localStorage.getItem(k) || '[]'); } catch { S.recent = []; }
+  const { data } = await sb.from('expenses').select('label,category,store,amount,original_amount,original_currency').eq('off_budget', false)
+    .order('spent_on', { ascending: false }).order('created_at', { ascending: false }).limit(150);
+  if (!data || k !== 'c:f:' + S.user?.id) return;
+  S.recent = data; try { localStorage.setItem(k, JSON.stringify(data)); } catch {}
+}
+// Les 4 références les plus utilisées ; le montant n'est proposé que s'il était identique les deux dernières fois.
+function frequent() {
+  const m = new Map();
+  (S.recent || []).forEach(e => { const k = e.label.trim().toLowerCase(); if (/^dépassement d/.test(k)) return; if (!m.has(k)) m.set(k, []); m.get(k).push(e); });
+  const paid = e => (e.original_amount ?? e.amount) + (e.original_currency || 'EUR');
+  return [...m.values()].sort((a, b) => b.length - a.length).slice(0, 4).map(l => ({ ...l[0], same: l.length > 1 && paid(l[0]) === paid(l[1]) }));
 }
 
 /* ---------- Hors connexion : les dépenses saisies sans réseau attendent sur le téléphone puis partent toutes seules ---------- */
@@ -217,6 +305,7 @@ const calc = () => compute(S.month, ymd(new Date()), S.income, S.fixed, inBudget
 const signed = n => (n < -0.005 ? '−' : '+') + eur(Math.abs(n));
 const addDaysStr = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return ymd(d); };
 function go(dir) { const c = calc(), d = dir < 0 ? c.prev : c.next; if (!d) return; S.day = d === ymd(new Date()) ? null : d; S.dir = dir; render(); }
+const cap = t => t[0].toUpperCase() + t.slice(1);
 const dayTitle = d => d === ymd(new Date()) ? "Aujourd'hui" : d === addDaysStr(ymd(new Date()), -1) ? 'Hier' : dayLabel(d);
 
 /* ---------- Rendu ---------- */
@@ -233,8 +322,7 @@ function render() {
     <button data-tab="fixed" class="${S.tab === 'fixed' ? 'on' : ''}">${ico('receipt')}Charges</button></div>
     <button class="plus" data-act="add" aria-label="Ajouter">${ico('plus', 28)}</button><div class="side">
     <button data-tab="recap" class="${S.tab === 'recap' ? 'on' : ''}">${ico('chart')}Récap</button>
-    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}">${ico('wallet')}Épargne</button>
-    <button data-tab="set" class="${S.tab === 'set' ? 'on' : ''}">${ico('gear')}Réglages</button></div>
+    <button data-tab="sav" class="${S.tab === 'sav' ? 'on' : ''}">${ico('wallet')}Épargne</button></div>
   </nav>`;
   if (keep) {
     g('s-range').value = keep.pct; g('s-sweep').checked = keep.sweep; g('bp-new').value = keep.name;
@@ -260,40 +348,43 @@ const CATS = [                                                   // k = nom de l
   { k: 'sante', n: 'Santé', c: '#b91c1c' }, { k: 'abonnements', n: 'Abonnements', c: '#0e7490' }, { k: 'autre', n: 'Autre', c: '#4b5563' },
 ];
 const badge = (icon, c) => `<span class="badge" style="color:${c};background:${c}18">${ico(icon, 19)}</span>`;
-const catOf = e => CATS.find(c => c.k === e?.category) || CATS.at(-1);
+// Sans catégorie enregistrée, on la devine pour l'affichage seulement : la dépense n'est pas modifiée.
+const catOf = e => CATS.find(c => c.k === (e?.category || guessCat(e?.label, e?.store))) || CATS.at(-1);
 // Devine la catégorie d'après la référence / le magasin (on peut toujours la changer).
 const CAT_WORDS = {
-  courses: /course|supermarch|super|march[ée]|aliment|lawson|family ?mart|7.?eleven|seven|konbini|conbini|aeon|aoki|carrefour|lidl|leclerc|auchan|monoprix|franprix|intermarch|épicerie|epicerie/i,
+  courses: /course|supermarch|sup[ée]rette|super\b|march[ée]|aliment|lawson|family ?mart|7.?eleven|seven|konbini|conbini|aeon|aoki|carrefour|lidl|leclerc|auchan|monoprix|franprix|intermarch|épicerie|epicerie/i,
   resto: /resto|restaurant|mcdo|mcdonald|burger|kfc|sushi|ramen|caf[ée]|starbucks|bar\b|pizza|kebab|cantine|caf[ée]t[ée]ria|d[ée]jeuner|d[îi]ner|boulang|udon|soba|izakaya|bento/i,
-  transport: /m[ée]tro|train|bus|taxi|uber|essence|carburant|shinkansen|suica|pasmo|navigo|sncf|ticket de transport|v[ée]lo|parking|p[ée]age|avion|vol\b/i,
-  sorties: /cin[ée]|concert|soir[ée]e|f[êe]te|karaok|mus[ée]e|bowling|club|th[ée][âa]tre|parc|expo|jeu/i,
+  transport: /m[ée]tro\b|train\b|bus\b|taxi|uber|essence|carburant|shinkansen|suica|pasmo|navigo|sncf|ticket de transport|v[ée]lo|parking|p[ée]age|avion|vol\b/i,
+  sorties: /cin[ée]|concert|soir[ée]e|f[êe]te|karaok|mus[ée]e|bowling|club|th[ée][âa]tre|parc\b|expo\b|exposition|jeux?\b/i,
   shopping: /v[êe]tement|habit|chaussure|uniqlo|zara|h&m|shein|amazon|cadeau|sticker|livre|daiso|don quijote|donki|muji|cosm[ée]tique|maquillage/i,
   maison: /maison|m[ée]nage|lessive|meuble|ikea|nitori|d[ée]co|vaisselle|ampoule|bricol/i,
   sante: /pharma|m[ée]decin|docteur|dentiste|sant[ée]|m[ée]dicament|h[ôo]pital|opticien|lunette/i,
   abonnements: /abonnement|netflix|spotify|disney|deezer|forfait|t[ée]l[ée]phone|internet|icloud|youtube|prime/i,
 };
-const guessCat = (...t) => { const s = t.filter(Boolean).join(' '); return Object.keys(CAT_WORDS).find(k => CAT_WORDS[k].test(s)) || null; };
+// Le premier texte qui parle gagne : la référence d'abord, le magasin ensuite (« Bento » chez Lawson = resto).
+const guessCat = (...t) => t.filter(Boolean).map(s => Object.keys(CAT_WORDS).find(k => CAT_WORDS[k].test(s))).find(Boolean) || null;
 
 const allItems = () => [...S.extras.map(x => ({ ...x, _extra: true, spent_on: x.received_on })), ...allExp()].sort((a, b) => b.spent_on.localeCompare(a.spent_on));
+// Les croix ont disparu des listes : on explique une fois où trouver « Supprimer ».
+const tip = () => (localStorage.getItem('tip') ? '' : '<p class="note" style="margin:10px 0 0">Touche une ligne pour la modifier ou la supprimer.</p>');
 function expenseRows(list, showDate = true) {
   if (!list.length) return '<p class="note">Rien pour le moment.</p>';
   return list.map(e => {
-    if (e._extra) return `<div class="row">${badge('moneyin', '#15803d')}
+    if (e._extra) return `<div class="row" data-extra="${e.id}" tabindex="0">${badge('moneyin', '#15803d')}
     <div class="t"><b>${esc(e.label)}</b><small>${showDate ? dayLabel(e.spent_on) + ' · ' : ''}rentrée${+e.saved ? ` · ${eur(+e.saved)} mis de côté` : ''}</small></div>
-    <div class="a ok">+${eur(+e.amount)}</div><button class="del" data-delextra="${e.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`;
+    <div class="a ok">+${eur(+e.amount)}</div></div>`;
     const info = [showDate && dayLabel(e.spent_on), e.store && esc(e.store), e.off_budget && 'hors budget', e._pending && ico('clock', 13) + ' en attente',
       e.original_currency && e.original_currency !== curMode() && `${Number(e.original_amount).toLocaleString('fr-FR')} ${e.original_currency}`].filter(Boolean).join(' · ');
-    return `<div class="row" data-exp="${e.id}" style="cursor:pointer">${badge(catOf(e).k, catOf(e).c)}
+    return `<div class="row" data-exp="${e.id}" tabindex="0">${badge(catOf(e).k, catOf(e).c)}
     <div class="t"><b>${esc(e.label)}</b>${info ? `<small>${info}</small>` : ''}</div>
     <div class="a" ${e.off_budget ? 'style="color:var(--mute)"' : ''}>−${curMode() !== 'EUR' && e.original_currency === curMode() ? locX(e.original_amount) : eur(e.amount)}</div>
-    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">${ico('receipt', 20)}</button>` : ''}
-    <button class="del" data-delexp="${e.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`;
-  }).join('');
+    ${e.receipt_path ? `<button class="lnk" data-receipt="${esc(e.receipt_path)}" aria-label="Voir le ticket">${ico('receipt', 20)}</button>` : ''}</div>`;
+  }).join('') + tip();
 }
 
 function viewHome() {
   const c = calc();
-  const isToday = c.day === ymd(new Date());
+  const isToday = c.day === ymd(new Date()), near = c.day >= addDaysStr(ymd(new Date()), -1);
   const anim = S.dir ? (S.dir < 0 ? 'inL' : 'inR') : '';
   const items = allItems(), dayItems = items.filter(e => e.spent_on === c.day);
   const detail = [`report ${signed(c.carry)}`, `prévu ${signed(c.daily)}`, c.gainDay ? `reçu ${signed(c.gainDay)}` : '', `dépensé ${eur(c.spentDay)}`].filter(Boolean).join(' · ');
@@ -302,10 +393,12 @@ function viewHome() {
   const big = eur(c.availEnd), wk = eur(c.weekLeft), mo = eur(c.remaining);
   return `<div class="daynav">
     <button data-act="dprev" ${c.prev ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
-    <div><b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small></div>
+    <div>${near ? `<b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small>` : `<b>${cap(parse(c.day).toLocaleDateString('fr-FR', { weekday: 'long' }))}</b><small>${parse(c.day).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}</small>`}</div>
     <button data-act="dnext" ${c.next ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
+    <button class="gear" data-tab="set" aria-label="Réglages">${ico('gear', 23)}</button>
   </div>
   ${statusChip()}
+  ${isToday ? closeCard() : ''}
   ${!S.income.length && !S.fixed.length ? `<div class="card"><b>Bienvenue !</b>
     <p class="note" style="margin:6px 0 12px">Ajoute d'abord tes revenus et tes charges fixes.</p>
     <div class="btns"><button data-tab="fixed">Configurer mon budget</button></div></div>` : ''}
@@ -315,11 +408,11 @@ function viewHome() {
   <div class="${anim}">
   <div class="card hero" style="position:relative">
     ${LOC() === 'EUR' ? '' : `<button class="curbtn" data-act="cur" aria-label="Changer de monnaie">${curSym()} ${ico('swap', 15)}</button>`}
-    <div class="sub">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'}</div>
-    <div class="big ${cls(c.availEnd)}" style="${fit(big, 60, HERO)}">${big}</div>
+    <button class="why" data-act="detail" aria-expanded="${!!S.detail}">${isToday ? "Reste aujourd'hui" : 'Solde en fin de journée'} ${ico('down', 15)}</button>
+    <div class="big ${cls(c.availEnd)}" data-act="detail" style="${fit(big, 60, HERO)}">${big}</div>
     ${isToday && c.availEnd < -0.005 && c.tomorrow !== null ? `<div class="sub"><b>Dépassement du jour · demain : ${eur(c.tomorrow)}</b></div>` : ''}
     ${S.fx?.[LOC()] ? `<div class="sub">≈ ${other(c.availEnd)} · 1 € = ${rateTxt(LOC())}</div>` : ''}
-    <div class="sub">${detail}</div>
+    ${S.detail ? `<div class="sub">${detail}</div>` : ''}
   </div>
   <div class="grid">
     <div class="card"><div class="sub">${parse(c.weekEnd).getDay() === 0 ? "D'ici dimanche" : "Jusqu’au " + dayLabel(c.weekEnd)}</div><div class="big ${cls(c.weekLeft)}" style="${fit(wk, 26, HALF)}">${wk}</div></div>
@@ -328,7 +421,7 @@ function viewHome() {
   </div>
   ${!isToday ? `<div class="btns"><button class="sec" data-act="today">Revenir à aujourd'hui</button></div>` : ''}
   ${S.showMonth ? `<h2>Tout le mois <button class="lnk" data-act="togglemonth">voir le jour</button></h2><div class="card">${expenseRows(items)}</div>`
-    : `<h2>${isToday ? "Aujourd'hui" : dayLabel(c.day)}</h2><div class="card">${expenseRows(dayItems, false)}</div>
+    : `<h2>Dépenses du jour</h2><div class="card">${expenseRows(dayItems, false)}</div>
   ${items.length > dayItems.length ? `<div class="btns"><button class="sec" data-act="togglemonth">Voir tout le mois (${items.length})</button></div>` : ''}`}`;
 }
 
@@ -339,10 +432,9 @@ function viewFixed() {
   const counted = r => +r.amount * days.filter(d => activeOn(r, d)).length / c.nDays;      // part du mois où la ligne s'applique
   const tot = list => list.reduce((t, r) => t + counted(r), 0);
   const part = r => Math.abs(counted(r) - r.amount) > 0.005 ? `compté ce mois : ${eur(counted(r))}` : '';
-  const rows = (list, tbl) => list.map(r => `<div class="row" data-edit="${tbl}:${r.id}" style="cursor:pointer;${activeOn(r, c.day) ? '' : 'opacity:.5'}">
+  const rows = (list, tbl) => list.map(r => `<div class="row" data-edit="${tbl}:${r.id}" tabindex="0" style="${activeOn(r, c.day) ? '' : 'opacity:.5'}">
     <div class="t"><b>${esc(r.label)}</b>${period(r) || part(r) ? `<small>${[period(r), part(r)].filter(Boolean).join(' · ')}</small>` : ''}</div><div class="a">${eur(r.amount)}</div>
-    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}" aria-label="Voir la facture">${ico('receipt', 20)}</button>` : ''}
-    <button class="del" data-del="${tbl}:${r.id}" aria-label="Supprimer">${ico('close', 18)}</button></div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
+    ${r.receipt_path ? `<button class="lnk" data-receipt="${esc(r.receipt_path)}" aria-label="Voir la facture">${ico('receipt', 20)}</button>` : ''}</div>`).join('') || '<p class="note">Rien pour ce mois.</p>';
   return `${monthNav()}
   <div class="card">
     <div class="row" style="padding-top:0"><div class="t"><small>Revenus</small></div><div class="a">${eur(tot(S.income))}</div></div>
@@ -439,7 +531,7 @@ function viewSettings() {
   const sweep = S.rules.some(r => r.kind === 'sweep' && activeOn(r, today));
   const pct = pctRule ? +pctRule.value : 0;
   const inc = S.income.filter(r => activeOn(r, today)).reduce((t, r) => t + +r.amount, 0);
-  return `<h1>Réglages</h1>
+  return `<div class="back"><button data-tab="home" aria-label="Retour à l'accueil">‹</button><h1>Réglages</h1></div>
   <h2>Épargne automatique</h2>
   <div class="card">
     <label style="margin-top:0">Mettre de côté chaque mois : <b id="s-pct">${pct} %</b> <small id="s-pcte" style="color:var(--mute)">${inc ? '≈ ' + eur(inc * pct / 100) : ''}</small></label>
@@ -461,9 +553,10 @@ function viewSettings() {
   <h2>Compte</h2>
   <div class="card">
     <div class="row" style="padding-top:0"><div class="t"><small>Connecté avec</small><b>${esc(S.user.email || '')}</b></div></div>
-    <div class="btns" style="flex-direction:column;margin-top:10px"><button class="sec" data-act="password">Changer le mot de passe</button><button class="sec" data-act="logout">Se déconnecter</button></div>
+    <div class="btns" style="flex-direction:column;margin-top:10px"><button class="sec" data-act="export">Exporter mes données</button><button class="sec" data-act="password">Changer le mot de passe</button><button class="sec" data-act="logout">Se déconnecter</button></div>
   </div>
-  <p class="note" style="text-align:center">${VERSION}</p>`;
+  <h2>Version</h2>
+  <div class="card"><div class="row" style="padding:0;border:0"><div class="t"><b>${VERSION}</b></div><button class="sec" data-act="update">Mettre à jour</button></div></div>`;
 }
 
 /* ---------- Rappel du soir (notifications) ---------- */
@@ -544,8 +637,42 @@ async function saveRules() {
   S.setDirty = false; toast('Réglages enregistrés'); await refresh();
 }
 
-function passwordForm() {
-  const el = sheet(`<h3>Nouveau mot de passe</h3>
+/* ---------- Export : un fichier CSV lisible par Excel, Numbers ou Google Sheets ---------- */
+async function exportData() {
+  toast('Préparation…');
+  const names = ['income', 'fixed_expenses', 'expenses', 'extra_income', 'savings_moves'];
+  const res = await Promise.all(names.map(t => all(() => sb.from(t).select('*'))));
+  const bad = res.find(r => r.error);
+  if (bad) return toast(isNet(bad.error.message) ? 'Pas de connexion : réessaie quand le réseau revient' : 'Erreur : ' + bad.error.message);
+  const [inc, fix, exp, ext, mov] = res.map(r => r.data);
+  const n = v => (v == null ? '' : String(+v).replace('.', ',')), fr = d => (d ? d.split('-').reverse().join('/') : '');
+  const per = r => [r.starts_on && 'à partir du ' + fr(r.starts_on), r.ends_on && "jusqu'au " + fr(addDaysStr(r.ends_on, -1))].filter(Boolean).join(' ');
+  const rows = [
+    ...inc.map(r => [r.month, 'Revenu', r.label, '', '', n(r.amount), '', '', '', per(r)]),
+    ...fix.map(r => [r.month, 'Charge fixe', r.label, '', '', n(-r.amount), '', '', '', per(r)]),
+    ...exp.map(r => [r.spent_on, r.off_budget ? 'Dépense hors budget' : 'Dépense', r.label, catOf(r).n, r.store, n(-r.amount), n(r.original_amount), r.original_currency, r.bank, '']),
+    ...ext.map(r => [r.received_on, "Rentrée d'argent", r.label, '', '', n(r.amount), '', '', '', +r.saved ? `en plus : ${n(r.saved)} € mis de côté` : '']),
+    ...mov.map(r => [r.moved_on, r.amount > 0 ? 'Épargne ajoutée' : 'Épargne retirée', r.label, '', '', n(r.amount), '', '', r.bank, '']),
+  ].sort((a, b) => b[0].localeCompare(a[0])).map(r => [fr(r[0]), ...r.slice(1)]);
+  // Un nom qui commence par = + - @ serait pris pour une formule par le tableur.
+  const cell = (v, i) => { let t = String(v ?? ''); if (i !== 5 && /^[=+\-@]/.test(t)) t = "'" + t; return /[";\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const csv = [['Date', 'Type', 'Nom', 'Catégorie', 'Magasin', 'Montant (€)', "Montant d'origine", 'Monnaie', 'Banque', 'Remarque'], ...rows].map(r => r.map(cell).join(';')).join('\r\n');
+  const file = new File(['\ufeff' + csv], `budget-${ymd(new Date())}.csv`, { type: 'text/csv' });
+  const el = sheet(`<h3>Exporter mes données</h3><p class="note">${rows.length} ligne${rows.length > 1 ? 's' : ''} : revenus, charges, dépenses, rentrées et épargne. Le fichier s'ouvre dans Excel, Numbers ou Google Sheets. Les photos de tickets n'y sont pas.</p>
+    <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
+  el.onclick = async e => {
+    if (e.target.dataset.a !== 'save') return;
+    if (/iPhone|iPad|Android/.test(navigator.userAgent) && navigator.canShare?.({ files: [file] })) {
+      try { await navigator.share({ files: [file] }); closeSheet(); } catch (x) { if (x.name !== 'AbortError') toast('Partage impossible : ' + x.message); }
+      return;
+    }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000); closeSheet(); toast('Fichier enregistré');
+  };
+}
+
+function passwordForm(reset = false) {
+  const el = sheet(`<h3>Nouveau mot de passe</h3>${reset ? "<p class=\"note\">Choisis-le ici, puis retourne dans l'app et connecte-toi avec.</p>" : ''}
     <input id="np" type="password" autocomplete="new-password" placeholder="8 caractères minimum">
     <p class="err" id="np-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
@@ -557,7 +684,7 @@ function passwordForm() {
     if (pw.length < 8) return (document.getElementById('np-err').textContent = '8 caractères minimum.');
     e.target.disabled = true;
     const { error } = await sb.auth.updateUser({ password: pw });
-    if (error) { e.target.disabled = false; return (document.getElementById('np-err').textContent = error.message); }
+    if (error) { e.target.disabled = false; return (document.getElementById('np-err').textContent = /different/i.test(error.message) ? 'Choisis un mot de passe différent de l\'ancien.' : authMsg(error.message)); }
     closeSheet(); toast('Mot de passe changé');
   };
 }
@@ -567,8 +694,9 @@ function renderLogin(msg = '') {
   <label for="em">Email</label><input id="em" type="email" autocomplete="email">
   <label for="pw">Mot de passe (8 caractères min.)</label><input id="pw" type="password" autocomplete="current-password">
   <p class="err" id="err" role="alert">${esc(msg)}</p>
-  <div class="btns"><button id="li">Connexion</button><button type="button" class="sec" id="su">Créer le compte</button></div></form>`;
-  const say = m => { const el = document.getElementById('err'); if (el) el.textContent = m; };
+  <div class="btns"><button id="li">Connexion</button><button type="button" class="sec" id="su">Créer le compte</button></div>
+  <button type="button" class="lnk" id="fp">Mot de passe oublié ?</button></form>`;
+  const say = (m, good) => { const el = document.getElementById('err'); if (el) { el.textContent = m; el.classList.toggle('ok', !!good); } };
   const go = async signup => {
     const email = document.getElementById('em').value.trim(), password = document.getElementById('pw').value;
     if (!email || !password) return say('Indique ton email et ton mot de passe.');
@@ -579,6 +707,14 @@ function renderLogin(msg = '') {
   };
   document.getElementById('lf').onsubmit = e => { e.preventDefault(); go(false); };
   document.getElementById('su').onclick = () => go(true);
+  document.getElementById('fp').onclick = async e => {
+    const btn = e.currentTarget, email = document.getElementById('em').value.trim();
+    if (!email) { say('Écris ton email, puis appuie de nouveau sur « Mot de passe oublié ? ».'); return document.getElementById('em').focus(); }
+    btn.disabled = true;
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+    btn.disabled = false;
+    say(error ? authMsg(error.message) : 'Si un compte existe avec cet email, un lien vient de partir. Regarde aussi dans les spams.', !error);
+  };
 }
 const authMsg = m => isNet(m) ? 'Pas de connexion internet : réessaie.'
   : /invalid login/i.test(m) ? 'Email ou mot de passe incorrect.'
@@ -591,8 +727,8 @@ const authMsg = m => isNet(m) ? 'Pas de connexion internet : réessaie.'
 /* ---------- Économies ---------- */
 async function loadSavings() {
   const [m, o] = await Promise.all([
-    sb.from('savings_moves').select('*').order('moved_on', { ascending: false }).order('created_at', { ascending: false }),
-    sb.from('expenses').select('id,spent_on,amount,label,bank').eq('off_budget', true),
+    all(() => sb.from('savings_moves').select('*').order('moved_on', { ascending: false }).order('created_at', { ascending: false })),
+    all(() => sb.from('expenses').select('id,spent_on,amount,label,bank').eq('off_budget', true)),
   ]);
   if (m.error || o.error) return isNet((m.error || o.error).message) ? undefined : toast('Erreur de chargement : ' + (m.error || o.error).message);
   S.sav = { moves: m.data, offs: o.data };
@@ -646,10 +782,9 @@ function viewSavings() {
     <div class="t"><b style="display:flex;align-items:center;gap:8px"><span style="color:var(--acc);display:flex">${ico('bank', 18)}</span>${k === '' ? 'Non précisée' : esc(names.get(k))}</b>${k === bankKey(SWEEP_POT) ? "<small>calculé par l'app, pas viré à la banque</small>" : ''}</div><div class="a ${bal.get(k) < 0 ? 'bad' : ''}">${eur(bal.get(k) || 0)}</div></div>`).join('');
 
   const shown = f === null ? all : all.filter(l => l.key === f);
-  const rows = shown.map(l => `<div class="row" ${l.auto ? '' : `data-editbank="${l.id}" style="cursor:pointer"`}>
+  const rows = shown.map(l => `<div class="row" ${l.auto ? '' : `data-move="${l.id}" tabindex="0"`}>
     <div class="t"><b>${esc(l.label)}</b><small>${dayLabel(l.date)}${l.key && keys.length > 1 ? ' · ' + esc(names.get(l.key)) : ''}${l.kind === 'auto' ? ' · automatique' : l.auto ? ' · hors budget' : ''}</small></div>
-    <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div>
-    ${l.auto ? '' : `<button class="del" data-delsav="${l.id}" aria-label="Supprimer">${ico('close', 18)}</button>`}</div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
+    <div class="a ${l.amount > 0 ? 'ok' : ''}">${l.amount > 0 ? '+' : '−'}${eur(Math.abs(l.amount))}</div></div>`).join('') || '<p class="note">Aucun mouvement pour le moment. Commence par ajouter ton épargne actuelle.</p>';
   return `<div class="months"><h1 style="margin:0">Épargne</h1>
     ${LOC() === 'EUR' ? '' : `<button class="sec" data-act="cur" style="padding:6px 12px">${curSym()} ${ico('swap', 15)}</button>`}</div>
   <div class="card hero"><div class="sub">Total de l'épargne</div><div class="big ${cls(total)}" style="${fit(eur(total), 60, HERO)}">${eur(total)}</div>
@@ -683,19 +818,22 @@ function readBankPicker() {
   return { bank: bankNames().get(bankKey(bank)) || bank || null };     // réutilise l'orthographe d'une banque déjà saisie
 }
 
-function savForm(sign) {
-  const inn = sign > 0, last = (S.sav.moves[0]?.bank || '').trim();
-  const el = sheet(`<h3>${inn ? 'Ajouter de l\'argent' : 'Retirer de l\'argent'}</h3>
-    <label>Montant (€)</label><input id="s-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00"><p class="note" id="s-amount-eq" style="margin:-4px 0 8px"></p>
+// Ajout (sign), modification (o.edit), ou mise de côté du reste d'un mois (o.id + o.after).
+function savForm(sign, o = {}) {
+  const ed = o.edit, inn = sign > 0, amount = ed ? Math.abs(ed.amount) : o.amount;
+  const el = sheet(`<h3>${ed ? 'Modifier le mouvement' : inn ? 'Ajouter de l\'argent' : 'Retirer de l\'argent'}</h3>
+    <label>Montant ${ed ? (inn ? 'ajouté ' : 'retiré ') : ''}(€)</label><input id="s-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${amount ? String(amount).replace('.', ',') : ''}"><p class="note" id="s-amount-eq" style="margin:-4px 0 8px"></p>
     <label>${inn ? 'D\'où vient cet argent ? *' : 'Pour quelle raison ? *'}</label>
-    <input id="s-label" placeholder="${inn ? 'ex : bourse, job en Suisse, cadeau' : 'ex : nouveau téléphone, voyage'}">
-    ${bankPicker(last)}
-    <label>Date</label><input id="s-date" type="date" value="${ymd(new Date())}">
+    <input id="s-label" value="${esc(ed?.label || o.label || '')}" placeholder="${inn ? 'ex : bourse, job en Suisse, cadeau' : 'ex : nouveau téléphone, voyage'}">
+    ${bankPicker((ed ? ed.bank : S.sav.moves[0]?.bank) || '')}
+    <label>Date</label><input id="s-date" type="date" value="${ed?.moved_on || ymd(new Date())}">
+    ${ed ? delBtn : ''}
     <p class="err" id="s-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   el.onclick = async e => {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
+    if (a === 'del') return delMove(ed.id);
     if (a !== 'save') return;
     const amt = num(document.getElementById('s-amount').value);
     const label = document.getElementById('s-label').value.trim();
@@ -704,16 +842,25 @@ function savForm(sign) {
     if (!label) return (err.textContent = inn ? "Indique d'où vient l'argent." : 'Indique la raison.');
     const b = readBankPicker(); if (b.err) return (err.textContent = b.err);
     e.target.disabled = true;
-    const { error } = await sb.from('savings_moves').insert({ amount: sign * amt, label, bank: b.bank, moved_on: document.getElementById('s-date').value || ymd(new Date()) });
-    if (error) { e.target.disabled = false; return (err.textContent = error.message); }
-    closeSheet(); toast(inn ? 'Argent ajouté' : 'Argent retiré'); await refresh();
+    const rec = { amount: sign * amt, label, bank: b.bank, moved_on: document.getElementById('s-date').value || ymd(new Date()) };
+    const { error } = ed ? await sb.from('savings_moves').update(rec).eq('id', ed.id) : await sb.from('savings_moves').insert(o.id ? { id: o.id, ...rec } : rec);
+    if (error && !(o.id && error.code === '23505')) { e.target.disabled = false; return (err.textContent = isNet(error.message) ? 'Pas de connexion : réessaie quand le réseau revient.' : error.message); }
+    if (o.after && !await o.after()) { e.target.disabled = false; return; }
+    closeSheet(); toast(ed ? 'Mouvement modifié' : inn ? 'Argent ajouté' : 'Argent retiré'); await refresh(); if (o.after) loadSavings();
   };
+}
+async function editMove(id) {
+  const mv = S.sav.moves.find(x => x.id === id); if (!mv) return;
+  // Part mise de côté d'une rentrée d'argent : montant et nom se changent dans la rentrée, sinon les deux ne correspondraient plus.
+  const { data, error } = await sb.from('extra_income').select('received_on').eq('savings_move_id', id).limit(1);
+  if (error) return toast(isNet(error.message) ? 'Pas de connexion : réessaie quand le réseau revient' : 'Erreur : ' + error.message);
+  return data.length ? editBank(id, data[0].received_on) : savForm(mv.amount > 0 ? 1 : -1, { edit: mv });
 }
 
 // Changer la banque d'un mouvement déjà saisi.
-function editBank(id) {
+function editBank(id, day) {
   const mv = S.sav.moves.find(x => x.id === id); if (!mv) return;
-  const el = sheet(`<h3>Banque de « ${esc(mv.label)} »</h3>${bankPicker(mv.bank || '')}
+  const el = sheet(`<h3>Banque de « ${esc(mv.label)} »</h3>${day ? `<p class="note">Cet argent vient d'une rentrée du ${dayLabel(day)}. Pour changer le montant ou la supprimer, touche-la dans l'Accueil, à ce jour-là.</p>` : ''}${bankPicker(mv.bank || '')}
     <p class="err" id="s-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   el.onclick = async e => {
@@ -729,6 +876,7 @@ function editBank(id) {
 }
 
 /* ---------- Feuille de saisie ---------- */
+const delBtn = '<button type="button" class="del wide" data-a="del">Supprimer</button>';
 function sheet(html, dirty = false) {
   closeSheet();
   const el = document.createElement('div'); el.className = 'sheet'; el.id = 'sheet';
@@ -751,6 +899,7 @@ function sheet(html, dirty = false) {
   el.dirty = dirty; el.opener = document.activeElement;
   el.addEventListener('input', () => { el.dirty = true; });
   el.addEventListener('click', e => { if (e.target === el || e.target.dataset.a === 'cancel') { e.stopImmediatePropagation(); askClose(); } });
+  document.getElementById('toast').classList.remove('show');
   document.body.appendChild(el); $app.inert = true; box.focus({ preventScroll: true });
   return el;
 }
@@ -846,16 +995,19 @@ function pickAddType() {
 }
 
 // Rentrée d'argent exceptionnelle (cadeau, remboursement, prime…) : une part va dans le budget, le reste dans les économies.
-function extraForm() {
-  const el = sheet(`<h3>Rentrée d'argent</h3>
-    <label>Montant reçu (€)</label><input id="x-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00"><p class="note" id="x-amount-eq" style="margin:-4px 0 8px"></p>
-    <label>D'où vient cet argent ? *</label><input id="x-label" placeholder="ex : anniversaire, remboursement, prime">
-    <label>Part mise de côté : <b id="x-pct">0 %</b></label>
-    <input id="x-range" type="range" min="0" max="100" step="1" value="0" style="width:100%;accent-color:var(--acc);margin:4px 0 8px">
-    <input id="x-saved" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="ou un montant en €">
+function extraForm(ed = null) {
+  const eu = v => (v > 0 ? String(Math.round(v * 100) / 100).replace('.', ',') : '');
+  const tot0 = ed ? +ed.amount + +ed.saved : 0, pct0 = tot0 > 0 ? Math.round(ed.saved / tot0 * 100) : 0;
+  const el = sheet(`<h3>${ed ? "Modifier la rentrée d'argent" : "Rentrée d'argent"}</h3>
+    <label>Montant reçu (€)</label><input id="x-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="0,00" value="${eu(tot0)}"><p class="note" id="x-amount-eq" style="margin:-4px 0 8px"></p>
+    <label>D'où vient cet argent ? *</label><input id="x-label" value="${esc(ed?.label || '')}" placeholder="ex : anniversaire, remboursement, prime">
+    <label>Part mise de côté : <b id="x-pct">${pct0} %</b></label>
+    <input id="x-range" type="range" min="0" max="100" step="1" value="${pct0}" style="width:100%;accent-color:var(--acc);margin:4px 0 8px">
+    <input id="x-saved" type="text" class="amt" inputmode="decimal" autocomplete="off" placeholder="ou un montant en €" value="${eu(+ed?.saved)}">
     <p class="note" id="x-split" style="margin:-4px 0 10px"></p>
-    <div id="x-bank" style="display:none">${bankPicker((S.sav.moves[0]?.bank || '').trim())}</div>
-    <label>Date</label><input id="x-date" type="date" value="${addDate()}">
+    <div id="x-bank" style="display:none">${bankPicker(((ed?.savings_move_id ? S.sav.moves.find(m => m.id === ed.savings_move_id) : S.sav.moves[0])?.bank || '').trim())}</div>
+    <label>Date</label><input id="x-date" type="date" value="${ed?.received_on || addDate()}">
+    ${ed ? delBtn : ''}
     <p class="err" id="x-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   const $ = id => document.getElementById(id);
@@ -873,9 +1025,11 @@ function extraForm() {
     const t = num($('x-amount').value) || 0, sv = num($('x-saved').value) || 0, p = t > 0 ? Math.min(100, Math.round(sv / t * 100)) : 0;
     $('x-range').value = p; $('x-pct').textContent = p + ' %'; upd();
   });
+  if (ed) upd();
   el.onclick = async e => {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') return closeSheet();
+    if (a === 'del') return delExtra(ed.id);
     if (a !== 'save') return;
     const err = $('x-err'), total = num($('x-amount').value), label = $('x-label').value.trim();
     const saved = Math.round(Math.min(total || 0, num($('x-saved').value) || 0) * 100) / 100;
@@ -886,6 +1040,20 @@ function extraForm() {
     if (saved > 0) { const b = readBankPicker(); if (b.err) return (err.textContent = b.err); bank = b.bank; }
     e.target.disabled = true;
     const date = $('x-date').value || ymd(new Date());
+    const fail = x => { e.target.disabled = false; err.textContent = isNet(x.message) ? 'Pas de connexion : réessaie quand le réseau revient.' : x.message; };
+    if (ed) {
+      const old = ed.savings_move_id; let mid = old;
+      if (saved > 0) {
+        const mv = { amount: saved, label, bank, moved_on: date };
+        const r = old ? await sb.from('savings_moves').update(mv).eq('id', old).select('id').single() : await sb.from('savings_moves').insert(mv).select('id').single();
+        if (r.error) return fail(r.error);
+        mid = r.data.id;
+      }
+      const { error } = await sb.from('extra_income').update({ amount: Math.round((total - saved) * 100) / 100, saved, label, received_on: date, savings_move_id: saved > 0 ? mid : null }).eq('id', ed.id);
+      if (error) { if (!old && mid) await sb.from('savings_moves').delete().eq('id', mid); return fail(error); }
+      if (old && !(saved > 0)) await remove('savings_moves', old);
+      closeSheet(); toast('Rentrée modifiée'); await refresh(); return loadSavings();
+    }
     let moveId = null;
     if (saved > 0) {
       const r = await sb.from('savings_moves').insert({ amount: saved, label, bank, moved_on: date }).select('id').single();
@@ -941,22 +1109,36 @@ async function bestRate(cur, date) {
 function expenseForm({ amount = '', currency = curMode(), label = '', store = '', date = ymd(new Date()), blob = null, source = 'manual', note = '', category = null, edit = null }) {
   const off0 = !!edit?.off_budget, bank0 = edit?.bank || '';
   let cat = category || guessCat(label, store), picked = !!category;
+  const freq = !edit && !blob && !label && source === 'manual' ? frequent() : [];
   const el = sheet(`<h3>${edit ? 'Modifier la dépense' : source === 'ticket' ? 'Vérifie le ticket' : 'Dépense'}</h3>
     ${note ? `<p class="note">${esc(note)}</p>` : ''}
     <label>Montant</label>
-    <div style="display:flex;gap:8px"><input id="f-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(amount)}">
+    <div style="display:flex;gap:8px"><input id="f-amount" type="text" class="amt main" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(amount)}">
     <select id="f-cur" aria-label="Monnaie" style="width:100px">${['EUR', 'JPY', 'MGA', 'USD', 'CHF'].map(c => `<option ${c === currency ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <p class="note" id="f-conv" style="margin:-4px 0 10px"></p>
     <label>Référence — à quoi ça a servi ? *</label><input id="f-label" placeholder="ex : courses, métro, resto avec Léa" value="${esc(label)}">
+    ${freq.length ? `<div class="cats" id="f-freq" role="group" aria-label="Dépenses fréquentes">${freq.map((f, i) => `<button type="button" data-freq="${i}">${ico(catOf(f).k, 17)} <span>${esc(f.label)}</span></button>`).join('')}</div>` : ''}
+    <button type="button" class="sum" id="f-sum" aria-expanded="false" aria-controls="f-more"></button>
+    <div id="f-more" hidden>
     <label>Catégorie</label><div class="cats" id="f-cats" role="group" aria-label="Catégorie">${CATS.map(c => `<button type="button" data-cat="${c.k}" aria-pressed="${c.k === cat}" class="${c.k === cat ? 'on' : ''}">${ico(c.k, 17)} ${c.n}</button>`).join('')}</div>
     ${source === 'ticket' || store ? `<label>Magasin</label>` : ''}<input id="f-store" value="${esc(store)}" ${source === 'ticket' || store ? '' : 'type="hidden"'}>
     <label for="f-date">Date${date !== ymd(new Date()) && !edit ? ` · ${dayLabel(date)}, pas aujourd'hui` : ''}</label><input id="f-date" type="date" value="${esc(date)}">
     <label style="display:flex;gap:10px;align-items:center;color:var(--ink);font-size:15px;margin:2px 0 10px"><input type="checkbox" id="f-off" ${off0 ? 'checked' : ''} style="width:22px;height:22px;margin:0"> Hors budget (payé avec mon épargne)</label>
     ${bankList().length ? `<div id="f-bankbox" style="display:${off0 ? 'block' : 'none'}"><label>Quelle banque ?</label><select id="f-bank"><option value="">Non précisée</option>${bankList().map(b => `<option value="${esc(b)}" ${bankKey(b) === bankKey(bank0) ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></div>` : ''}
+    </div>
+    ${edit ? delBtn : ''}
     <p class="err" id="f-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`, !!blob);
   const val = id => document.getElementById(id).value;
-  const showCat = () => document.querySelectorAll('#f-cats button').forEach(b => { const on = b.dataset.cat === cat; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  const showCat = () => { document.querySelectorAll('#f-cats button').forEach(b => { const on = b.dataset.cat === cat; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); }); sum(); };
+  // Une ligne résume le reste (catégorie, date, magasin, hors budget) ; ce qui sort de l'ordinaire est en gras.
+  const sum = () => {
+    const c = CATS.find(x => x.k === cat), d = val('f-date') || ymd(new Date()), now = d === ymd(new Date()), off = document.getElementById('f-off').checked;
+    const bits = [c ? esc(c.n) : 'Choisir une catégorie', now ? "Aujourd'hui" : `<b>${dayTitle(d)}</b>`, esc(val('f-store').trim()),
+      off && `<b>Hors budget${document.getElementById('f-bank')?.value ? ' (' + esc(val('f-bank')) + ')' : ''}</b>`].filter(Boolean);
+    document.getElementById('f-sum').innerHTML = `${ico(c ? c.k : 'autre', 18)}<span>${bits.join(' · ')}</span>${ico('down', 16)}`;
+    const fr = document.getElementById('f-freq'); if (fr) fr.hidden = !!val('f-label').trim();      // plus utile dès qu'on a commencé à écrire
+  };
   const updConv = async () => {
     const cur = val('f-cur'), a = num(val('f-amount'), cur), box = document.getElementById('f-conv');
     // Le bouton répète le montant compris par l'app : on voit tout de suite une erreur de monnaie ou de virgule.
@@ -967,12 +1149,22 @@ function expenseForm({ amount = '', currency = curMode(), label = '', store = ''
     box.textContent = r ? `≈ ${eurX(a * r.rate)} · 1 € = ${(1 / r.rate).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} ${SYM[cur] || cur}${r.approx ? ` · dernier taux connu (${dayLabel(r.approx)})` : ''}` : 'Taux indisponible';
   };
   ['f-amount', 'f-cur', 'f-date'].forEach(id => document.getElementById(id).addEventListener('input', updConv));
-  document.getElementById('f-label').addEventListener('input', () => { if (!picked) { cat = guessCat(val('f-label'), val('f-store')); showCat(); } });
+  document.getElementById('f-label').addEventListener('input', () => { if (!picked) cat = guessCat(val('f-label'), val('f-store')); showCat(); });
+  ['input', 'change'].forEach(t => document.getElementById('f-more').addEventListener(t, () => setTimeout(sum)));
   document.getElementById('f-off').addEventListener('change', e => { const b = document.getElementById('f-bankbox'); if (b) b.style.display = e.target.checked ? 'block' : 'none'; });
-  updConv();
+  updConv(); sum();
   el.onclick = async e => {
     if (e.target.dataset.cat) { cat = cat === e.target.dataset.cat ? null : e.target.dataset.cat; picked = true; return showCat(); }
+    if (e.target.id === 'f-sum') { const m = document.getElementById('f-more'); m.hidden = !m.hidden; e.target.setAttribute('aria-expanded', !m.hidden); return; }
+    if (e.target.dataset.freq) {
+      const f = freq[e.target.dataset.freq], am = document.getElementById('f-amount');
+      document.getElementById('f-label').value = f.label; cat = catOf(f).k; picked = true; showCat(); el.dirty = true;
+      if (f.same && !am.value) { document.getElementById('f-cur').value = f.original_currency || 'EUR'; am.value = String(f.original_amount ?? f.amount).replace('.', ','); }
+      updConv(); if (!am.value) am.focus();
+      return;
+    }
     if (e.target === el || e.target.dataset.a === 'cancel') return closeSheet();
+    if (e.target.dataset.a === 'del') return delExpense(edit.id);
     if (e.target.dataset.a !== 'save') return;
     const cur = val('f-cur');
     const orig = num(val('f-amount'), cur);
@@ -1021,7 +1213,7 @@ function expenseForm({ amount = '', currency = curMode(), label = '', store = ''
     else rec.receipt_path = null;
     const { error } = await sb.from('expenses').insert(rec);
     if (error) { if (isNet(error.message)) return queue(); e.target.disabled = false; return (err.textContent = error.message); }
-    closeSheet(); toast(spent_on === ymd(new Date()) ? 'Dépense ajoutée' : 'Dépense ajoutée au ' + dayLabel(spent_on)); await refresh();
+    closeSheet(); toast(spent_on === ymd(new Date()) ? 'Dépense ajoutée' : 'Dépense ajoutée au ' + dayLabel(spent_on)); loadRecent(); await refresh();
   };
 }
 const editExpense = id => {
@@ -1060,6 +1252,7 @@ function lineForm(tbl, row = {}) {
     <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}"><p class="note" id="l-amount-eq" style="margin:-4px 0 8px"></p>
     ${dateField('l-from', row.id ? defaultFrom() : S.month, row.id ? 'Nouveau montant à partir du' : 'À partir du')}
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">${ico('camera', 20)} Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
+    ${row.id ? delBtn : ''}
     <p class="err" id="l-err"></p>
     <div class="btns"><button class="sec" data-a="cancel">Annuler</button><button data-a="save">Enregistrer</button></div>`);
   let blob = null;
@@ -1089,6 +1282,7 @@ function lineForm(tbl, row = {}) {
     const a = e.target.dataset.a;
     if (e.target === el || a === 'cancel') { input.onchange = null; return closeSheet(); }
     if (a === 'photo') { input.onchange = onFile; return input.click(); }
+    if (a === 'del') { input.onchange = null; return deleteLine(tbl, row); }
     if (a !== 'save') return;
     input.onchange = null;
     const label = document.getElementById('l-label').value.trim();
@@ -1128,6 +1322,7 @@ function deleteLine(tbl, row) {
       ? await sb.from(tbl).delete().eq('id', row.id)
       : await sb.from(tbl).update({ ends_on: from }).eq('id', row.id);
     if (res.error) { e.target.disabled = false; return toast('Erreur : ' + res.error.message); }
+    if (from <= (row.starts_on || S.month)) dropPhoto(row.receipt_path);
     closeSheet(); toast('Supprimé'); await refresh();
   };
 }
@@ -1148,6 +1343,7 @@ document.addEventListener('touchmove', e => {
 }, { passive: true });
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && document.getElementById('sheet')) return askClose();
+  if (e.key === 'Enter' && e.target.matches?.('.row[tabindex]')) return e.target.click();
   if (e.target.id !== 'chart' || !['ArrowLeft', 'ArrowRight'].includes(e.key)) return;
   const ser = calc().series, i = ser.findIndex(z => z.date === document.querySelector('#chart .sel')?.dataset.b), x = ser[i + (e.key === 'ArrowLeft' ? -1 : 1)];
   if (x) { e.preventDefault(); showBar(x); }
@@ -1158,6 +1354,27 @@ async function remove(tbl, id) {
   const { error } = navigator.onLine ? await sb.from(tbl).delete().eq('id', id) : { error: { message: 'network' } };
   if (error) toast(isNet(error.message) ? "Pas de connexion : rien n'a été supprimé" : 'Suppression impossible : ' + error.message);
   return !error;
+}
+// La photo du ticket part avec sa dépense (elle ne servirait plus à rien sur le serveur).
+const dropPhoto = path => { if (path) sb.storage.from('receipts').remove([path]).catch(() => {}); };
+async function delExpense(id) {
+  if (!confirm('Supprimer cette dépense ?')) return;
+  if (getQ().some(x => x.id === id)) { setQ(getQ().filter(x => x.id !== id)); closeSheet(); toast('Supprimée'); return render(); }
+  const path = S.expenses.find(x => x.id === id)?.receipt_path;
+  if (!await remove('expenses', id)) return;
+  dropPhoto(path); closeSheet(); toast('Supprimée'); loadRecent(); return refresh();
+}
+async function delExtra(id) {
+  const x = S.extras.find(r => r.id === id);
+  if (!confirm('Supprimer cette rentrée ?' + (x?.savings_move_id ? ' La part mise de côté sera aussi retirée de l\'épargne.' : ''))) return;
+  if (!await remove('extra_income', id)) return;
+  if (!x?.savings_move_id || await remove('savings_moves', x.savings_move_id)) toast('Supprimée');
+  else toast('Rentrée supprimée, mais pas la part mise de côté : retire-la dans Épargne');
+  closeSheet(); await refresh(); return loadSavings();
+}
+async function delMove(id) {
+  if (!confirm('Supprimer ce mouvement ?') || !await remove('savings_moves', id)) return;
+  closeSheet(); toast('Supprimé'); return refresh();
 }
 // Nouveau compte en cours de mois : revenus et charges ne comptent qu'à partir d'aujourd'hui.
 async function restartToday() {
@@ -1176,17 +1393,17 @@ document.addEventListener('click', async e => {
     if (x) showBar(x);
     return;
   }
-  const t = e.target.closest('button,[data-openmonth],[data-bank],[data-edit],[data-editbank],[data-exp]'); if (!t || !S.user) return;
+  const t = e.target.closest('button,[data-act],[data-openmonth],[data-bank],[data-edit],[data-move],[data-extra],[data-exp]'); if (!t || !S.user) return;
   const d = t.dataset;
   if (d.tab) {
-    S.tab = d.tab; render();                                   // affichage immédiat avec les données déjà en mémoire
+    S.tab = d.tab; render(); scrollTo(0, 0);                                   // affichage immédiat avec les données déjà en mémoire
     if (d.tab === 'recap') await loadRecap(); else if (d.tab === 'sav') await loadSavings(); else if (d.tab === 'set') await loadPush(); else return;
     if (S.tab === d.tab && !document.getElementById('sheet')) render();
     return;
   }
   if (d.bank !== undefined) { const k = d.bank === '__none__' ? '' : d.bank; S.bankFilter = S.bankFilter === k ? null : k; return render(); }
   if (d.act === 'bankclear') { S.bankFilter = null; return render(); }
-  if (d.exp && t.tagName !== 'BUTTON') return editExpense(d.exp);
+
   if (d.act === 'saverules') return saveRules();
   if (d.act === 'setcur') { localStorage.setItem('cur', d.cur); return render(); }
   if (d.act === 'password') return passwordForm();
@@ -1195,18 +1412,17 @@ document.addEventListener('click', async e => {
   if (d.act === 'today') return refresh(thisMonth());
   if (d.act === 'keepstart') { localStorage.setItem('start:' + S.user.id, '1'); return render(); }
   if (d.act === 'restart') { t.disabled = true; return restartToday(); }
-  if (d.delextra && confirm('Supprimer cette rentrée ? La part mise de côté sera aussi retirée de l\'épargne.')) {
-    const x = S.extras.find(r => r.id === d.delextra);
-    if (!await remove('extra_income', d.delextra)) return;
-    if (!x?.savings_move_id || await remove('savings_moves', x.savings_move_id)) toast('Supprimée');
-    else toast("Rentrée supprimée, mais pas la part mise de côté : retire-la dans Épargne");
-    await refresh(); return loadSavings();
-  }
-  if (d.editbank) return editBank(d.editbank);
+  if (d.move || d.extra || (d.exp && t.tagName !== 'BUTTON') || d.edit) localStorage.setItem('tip', '1');
+  if (d.move) return editMove(d.move);
+  if (d.extra) return extraForm(S.extras.find(x => x.id === d.extra));
   if (d.act === 'savin') return savForm(1);
   if (d.act === 'savout') return savForm(-1);
-  if (d.delsav && confirm('Supprimer ce mouvement ?')) { if (!await remove('savings_moves', d.delsav)) return; toast('Supprimé'); return refresh(); }
+  if (d.exp) return editExpense(d.exp);
   if (d.act === 'add') return pickAddType();
+  if (d.act === 'detail') { S.detail = !S.detail; return render(); }
+  if (d.act === 'export') return exportData();
+  if (d.act === 'update') { t.disabled = true; await forceUpdate(); t.disabled = false; return; }
+  if (d.act?.startsWith('close')) { t.disabled = true; await closeMonth(d.act.slice(5)); t.disabled = false; return; }
   if (d.act === 'cur') { localStorage.setItem('cur', curMode() === 'EUR' ? 'LOC' : 'EUR'); return render(); }
   if (d.act === 'logout') return sb.auth.signOut();
   if (d.act === 'prev' || d.act === 'next') return refresh(shiftMonth(S.month, d.act === 'prev' ? -1 : 1));
@@ -1215,11 +1431,6 @@ document.addEventListener('click', async e => {
   if (d.act === 'addfixed') return lineForm('fixed_expenses');
   if (d.act === 'addincome') return lineForm('income');
   if (d.openmonth) return refresh(d.openmonth);
-  if (d.delexp && confirm('Supprimer cette dépense ?')) {
-    if (getQ().some(x => x.id === d.delexp)) { setQ(getQ().filter(x => x.id !== d.delexp)); toast('Supprimée'); return render(); }
-    if (!await remove('expenses', d.delexp)) return;
-    toast('Supprimée'); return refresh(); }
-  if (d.del) { const [tbl, id] = d.del.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return row && deleteLine(tbl, row); }
   if (d.edit) { const [tbl, id] = d.edit.split(':'); const row = (tbl === 'income' ? S.income : S.fixed).find(r => r.id === id); return lineForm(tbl, row); }
   if (d.receipt) {
     const { data, error } = await sb.storage.from('receipts').createSignedUrl(d.receipt, 120);
@@ -1235,6 +1446,30 @@ document.getElementById('pick').addEventListener('change', ev => {
   const f = ev.target.files[0]; ev.target.value = ''; closeSheet(); handlePhoto(f);
 });
 
+// Mise à jour demandée à la main. Les données et les dépenses en attente ne sont pas touchées.
+async function forceUpdate() {
+  if (!navigator.onLine) return toast('Pas de connexion : réessaie quand le réseau revient');
+  if (S.setDirty) return toast("Enregistre d'abord tes réglages d'épargne");
+  toast('Recherche…');
+  try {
+    // « ?maj » évite la copie gardée par le téléphone.
+    const src = await withTimeout(fetch('app.js?maj=' + Date.now(), { cache: 'no-store' }).then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status))), 15000, 'délai dépassé');
+    const reg = await navigator.serviceWorker?.getRegistration();
+    await reg?.update();
+    if (reg?.installing || reg?.waiting) return;                 // l'écran « Mise à jour » prend la suite
+    const live = src.match(/VERSION = '([^']+)'/)?.[1];
+    if (!live || live === VERSION) return toast(`Tu as déjà la dernière version (${VERSION})`);
+    // Téléphone resté sur une ancienne copie : on télécharge tout, et on ne remplace que si tout est arrivé.
+    for (const name of (await caches.keys()).filter(k => k.startsWith('budget-'))) {
+      const c = await caches.open(name), keys = (await c.keys()).filter(q => !q.url.includes('?'));
+      const got = await Promise.all(keys.map(q => fetch(q.url + '?maj=' + Date.now(), { cache: 'no-store' })));
+      if (got.some(r => !r.ok)) throw new Error('fichier manquant');
+      await Promise.all(keys.map((q, i) => c.put(q, got[i])));
+    }
+    location.reload();
+  } catch (e) { toast('Mise à jour impossible : ' + (isNet(e.message) ? 'connexion trop faible' : e.message)); }
+}
+
 /* ---------- Démarrage ---------- */
 // Important : ne jamais appeler la base (await) directement dans ce callback, sinon supabase-js se bloque.
 sb.auth.onAuthStateChange((_ev, session) => {
@@ -1244,12 +1479,15 @@ sb.auth.onAuthStateChange((_ev, session) => {
     S.loaded = false;
     if (S.user) {
       S.month = thisMonth(); S.day = null; loadFx();
+      loadRecent();
       if (hydrate()) { S.loaded = true; render(); }          // affichage instantané des dernières données
-      const sv = loadSavings(); await load(); S.loaded = true; render(); sv.then(() => { if (S.tab === 'sav') render(); });
+      const sv = loadSavings(); await load(); S.loaded = true; render(); if (fromReset && first) passwordForm(true); sv.then(() => { if (S.tab === 'sav') render(); });
       return;
     }
-    for (const k of Object.keys(localStorage)) if (k.startsWith('c:')) localStorage.removeItem(k);
-    render();
+    S.close = null; S.recent = [];
+    for (const k of Object.keys(localStorage)) if (/^[cr]:/.test(k)) localStorage.removeItem(k);
+    renderLogin(badLink && first ? 'Lien expiré ou déjà utilisé : redemande-en un avec « Mot de passe oublié ? ».' : '');
+    if (badLink) history.replaceState(null, '', location.pathname);
   }, 0);
 });
 document.addEventListener('input', e => {
@@ -1277,8 +1515,10 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && S.
 if ('serviceWorker' in navigator) {
   const had = !!navigator.serviceWorker.controller;      // false = toute première installation : rien à afficher
   let overlay = null, reloading = false;
+  // Une saisie est en cours : la mise à jour attend qu'elle soit terminée.
+  const busy = () => !!document.getElementById('sheet') || S.setDirty || !!document.getElementById('pw')?.value;
   const showUpdate = () => {
-    if (overlay || !had) return;
+    if (overlay || !had || busy()) return;
     overlay = document.createElement('div'); overlay.id = 'upd';
     overlay.innerHTML = '<div class="updbox"><b>Mise à jour…</b><div class="bar"><i id="updbar" style="width:6%"></i></div><small>Ne ferme pas l\'app</small></div>';
     document.body.appendChild(overlay);
@@ -1289,7 +1529,8 @@ if ('serviceWorker' in navigator) {
     showUpdate();
     const b = document.getElementById('updbar'); if (b) b.style.width = Math.max(6, Math.round(100 * e.data.done / e.data.total)) + '%';
   });
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloading) { reloading = true; const b = document.getElementById('updbar'); if (b) b.style.width = '100%'; setTimeout(() => location.reload(), 150); } });
+  const restart = () => { if (busy()) return setTimeout(restart, 1500); const b = document.getElementById('updbar'); if (b) b.style.width = '100%'; setTimeout(() => location.reload(), 150); };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloading) { reloading = true; if (busy()) { overlay?.remove(); overlay = null; } restart(); } });
   navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => {
     r.addEventListener('updatefound', showUpdate);
     r.update().catch(() => {});

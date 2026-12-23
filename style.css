@@ -31,7 +31,7 @@ nav .plus{background:var(--acc);color:#fff;width:56px;height:56px;border-radius:
 .note{color:var(--mute);font-size:13px}
 
 .daynav{display:flex;align-items:center;justify-content:space-between;margin:0 0 10px}
-.daynav div{text-align:center;line-height:1.2}.daynav b{display:block;font-size:17px;text-transform:capitalize}.daynav small{color:var(--mute);font-size:12px}
+.daynav div{text-align:center;line-height:1.2}.daynav b{display:block;font-size:17px}.daynav small{color:var(--mute);font-size:12px}
 .daynav button{background:var(--soft);color:var(--acc);font-size:22px;width:44px;height:40px;padding:0}
 @keyframes inL{from{transform:translateX(-28px);opacity:.2}}@keyframes inR{from{transform:translateX(28px);opacity:.2}}
 .inL{animation:inL .2s ease-out}.inR{animation:inR .2s ease-out}
@@ -98,3 +98,22 @@ nav .plus{border-radius:16px;box-shadow:0 4px 12px rgba(79,70,229,.4)}
 .sheet>div{border-radius:14px 14px 0 0;padding-left:20px;padding-right:20px}.sheet h3{font-size:20px;letter-spacing:-.01em}
 #toast{border-radius:8px}
 .months{margin-bottom:16px}
+
+/* v31 */
+.row[tabindex]{cursor:pointer}.daynav{min-height:42px}
+.why{background:none;color:var(--mute);font-weight:400;font-size:13px;padding:6px 12px 2px 0;display:block}.why .ico{transition:transform .15s}.why[aria-expanded=true] .ico{transform:rotate(180deg)}
+.hero .big[data-act]{cursor:pointer;width:fit-content}
+.ask{background:var(--soft);border-radius:12px;padding:14px;margin-top:6px}.ask .note{margin:4px 0 12px}.ask .btns{flex-wrap:wrap}.ask .btns button{flex:1 1 40%;padding:11px 10px;font-size:15px}.ask .btns button:first-child{flex-basis:100%}.ask .sec{background:#fff}
+.del.wide{display:block;width:100%;color:var(--bad)!important;padding:12px;margin:4px 0;font-weight:600}
+.cats button span{max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-block;vertical-align:bottom;pointer-events:none}
+#fp{display:block;margin:14px auto 0}.err.ok{color:#15803d}
+.amt.main{font-size:28px;font-weight:700;padding:10px 12px}[hidden]{display:none!important}
+.sum{display:flex;align-items:center;gap:10px;width:100%;background:none;color:var(--ink);font-weight:400;font-size:15px;text-align:left;padding:13px 0;margin:2px 0 6px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0}
+.sum span{flex:1;min-width:0;line-height:1.35;pointer-events:none}.sum .ico{color:var(--acc);transition:transform .15s}.sum[aria-expanded=true] .ico:last-child{transform:rotate(180deg)}
+/* Haut de l'écran : l'iPhone floute ce qui passe trop près de l'heure et de l'encoche, on commence donc plus bas. */
+#app{padding-top:calc(env(safe-area-inset-top) + 36px)}
+body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area-inset-top);background:var(--bg);z-index:4}
+.daynav{justify-content:flex-start;margin-bottom:26px}.daynav div{width:128px}
+.daynav button.gear{margin:0 -10px 0 auto;color:var(--mute);display:flex;align-items:center;justify-content:center;height:44px}
+.hero{margin-top:22px}.ask{margin-bottom:26px}.months{margin-bottom:24px}
+.back{display:flex;align-items:center;margin-bottom:8px}.back h1{margin:0}.back button{background:none;color:var(--acc);font-size:26px;width:44px;height:44px;padding:0;margin-left:-16px}
