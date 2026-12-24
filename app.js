@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v32';
+const VERSION = 'v33';
 const fromReset = /type=recovery/.test(location.hash), badLink = /error(_code)?=/.test(location.hash);   // retour du lien « mot de passe oublié »
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
@@ -366,6 +366,28 @@ function farDate(btn, date, before) {
   return `Vérifie la date : ${parse(date).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}. Si elle est bonne, touche encore Enregistrer.`;
 }
 
+/* ---------- Décor de Noël : s'arrête tout seul le 26 décembre 2026 à 6 h (heure du téléphone) ---------- */
+const NOEL_END = new Date(2026, 11, 26, 6), noelTime = () => new Date() < NOEL_END;
+const noelOn = () => noelTime() && localStorage.getItem('noel') !== '0';
+const FIR = `<svg class="fir" width="34" height="42" viewBox="0 0 34 42" aria-hidden="true"><path d="M15 34h4v6h-4z" fill="#8b5e3c"/><path d="M17 5 25 16h-3.4L28 25h-3.6L31 34.5H3L9.6 25H6l6.4-9H9z" fill="#1f6b47"/><path d="M17 5 25 16h-3.4L28 25h-3.6L31 34.5H17z" fill="#185a3b"/><path d="M11 17.5q6 4 11.5-.5M8 27q9 5 18-.8" fill="none" stroke="#d92d3a" stroke-width="1.5" stroke-linecap="round"/><path d="m17 .8 1.5 3 3.3.5-2.4 2.3.6 3.3-3-1.6-3 1.6.6-3.3-2.4-2.3 3.3-.5z" fill="#eab308"/><g class="tw"><circle cx="14" cy="22.5" r="1.7" fill="#f3b73e"/><circle cx="21.5" cy="31" r="1.7" fill="#d92d3a"/></g><g class="tw b"><circle cx="20" cy="21.5" r="1.7" fill="#d92d3a"/><circle cx="11" cy="31.5" r="1.7" fill="#f3b73e"/></g></svg>`;
+let noelTimer = 0;
+function noel() {
+  clearTimeout(noelTimer);
+  const on = noelOn(), was = document.documentElement.classList.contains('noel');
+  document.documentElement.classList.toggle('noel', on);
+  let el = document.getElementById('noel');
+  if (!on) el?.remove();
+  else if (!el) {
+    el = document.createElement('div'); el.id = 'noel'; el.setAttribute('aria-hidden', 'true');
+    // Positions fixes et réparties : neige légère, jamais un paquet au même endroit.
+    el.innerHTML = Array.from({ length: 18 }, (_, i) => { const big = i % 3 === 0, z = big ? 13 + i % 4 : 4 + i % 3, t = 13 + (i * 7) % 11;
+      return `<i class="${big ? 'f' : ''}" style="left:${(i * 37 + 5) % 100}%;width:${z}px;height:${z}px;animation-duration:${t}s;animation-delay:-${(i * 5.3 % t).toFixed(1)}s;--x:${i % 2 ? 22 : -18}px"></i>`; }).join('');
+    document.body.prepend(el);
+  }
+  if (noelTime()) noelTimer = setTimeout(noel, Math.min(NOEL_END - new Date() + 300, 6 * 36e5));
+  if (was !== on && S.user && S.loaded && !document.getElementById('sheet')) render();
+}
+
 /* ---------- Rendu ---------- */
 function render() {
   if (!S.user) return renderLogin();
@@ -452,7 +474,7 @@ function viewHome() {
   return `<div class="daynav">
     <button data-act="dprev" ${c.prev || edge(-1) ? '' : 'disabled style="opacity:.2"'} aria-label="Jour précédent">‹</button>
     <div>${near ? `<b>${dayTitle(c.day)}</b><small>${dayLabel(c.day)}</small>` : `<b>${cap(parse(c.day).toLocaleDateString('fr-FR', { weekday: 'long' }))}</b><small>${parse(c.day).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long' })}</small>`}</div>
-    <button data-act="dnext" ${c.next || edge(1) ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>
+    <button data-act="dnext" ${c.next || edge(1) ? '' : 'disabled style="opacity:.2"'} aria-label="Jour suivant">›</button>${noelOn() ? FIR : ''}
     <button class="gear" data-tab="set" aria-label="Réglages">${ico('gear', 23)}</button>
   </div>
   ${statusChip()}
@@ -609,6 +631,7 @@ function viewSettings() {
     <label for="s-loc" style="margin-top:14px">Monnaie locale, affichée à côté des euros</label>
     <select id="s-loc" style="margin:0">${Object.keys(LOCS).map(c => `<option value="${c}" ${LOC() === c ? 'selected' : ''}>${LOCS[c]} ${LOC_NAMES[c]}</option>`).join('')}</select>
     ${LOC() !== 'EUR' && S.fx?.[LOC()] ? `<p class="note" style="margin:10px 0 0">1 € = ${rateTxt(LOC())} · ${LOC() === 'MGA' ? 'taux du marché' : 'taux officiel BCE'} du ${new Date(S.fx.date || Date.now()).toLocaleDateString('fr-FR')}</p>` : ''}</div>
+  ${noelTime() ? `<div class="card"><label class="chk" style="display:flex;align-items:center;gap:10px;font-size:16px;color:var(--ink);margin:0"><input type="checkbox" id="s-noel" ${noelOn() ? 'checked' : ''} style="width:22px;height:22px;margin:0;flex:none">Décor de Noël</label></div>` : ''}
   <h2>Compte</h2>
   <div class="card">
     <div class="row" style="padding-top:0"><div class="t"><small>Connecté avec</small><b>${esc(S.user.email || '')}</b></div></div>
@@ -1472,7 +1495,7 @@ document.addEventListener('click', async e => {
   if (d.act === 'password') return passwordForm();
   if (d.act === 'pushtest') return pushTest();
   if (d.act === 'togglemonth') { S.showMonth = !S.showMonth; return render(); }
-  if (d.act === 'today') return refresh(thisMonth());
+  if (d.act === 'today') { if (S.month === thisMonth()) { S.day = null; render(); } return refresh(thisMonth()); }
   if (d.act === 'keepstart') { localStorage.setItem('start:' + S.user.id, '1'); return render(); }
   if (d.act === 'restart') { t.disabled = true; return restartToday(); }
   if (d.move || d.extra || (d.exp && t.tagName !== 'BUTTON') || d.edit) localStorage.setItem('tip', '1');
@@ -1546,7 +1569,7 @@ function early(force) {
   try { S.recent = JSON.parse(localStorage.getItem('c:f:' + u.id) || '[]'); } catch {}
   S.early = true; S.loaded = true; render();
 }
-early(); setTimeout(() => early(true), 4000);
+noel(); early(); setTimeout(() => early(true), 4000);
 sb.auth.onAuthStateChange((_ev, session) => {
   if (!session && storedUser()) return early(true);              // pas de réponse du serveur : on reste connecté, la suite viendra avec le réseau
   const was = S.early ? null : S.user?.id, first = !S.ready; S.ready = true; S.early = false; S.user = session?.user ?? null;
@@ -1586,7 +1609,8 @@ $app.addEventListener('touchend', e => {
 window.addEventListener('online', () => { if (S.user) refresh(); });
 window.addEventListener('offline', () => { if (S.user && !document.getElementById('sheet')) render(); });
 // Au retour dans l'app (ex : changement de jour), on recalcule.
-document.addEventListener('visibilitychange', () => { if (!document.hidden && S.user) { loadFx(); refresh(); } });
+document.addEventListener('visibilitychange', () => { if (document.hidden) return; noel(); if (S.user) { loadFx(); refresh(); } });
+document.addEventListener('change', e => { if (e.target.id === 's-noel') { localStorage.setItem('noel', e.target.checked ? '1' : '0'); noel(); } });
 // Mise à jour automatique : on vérifie à chaque lancement et on recharge dès qu'une nouvelle version prend la main.
 // Mise à jour : écran « Mise à jour » avec barre de progression, puis rechargement automatique (une seule fois).
 if ('serviceWorker' in navigator) {
