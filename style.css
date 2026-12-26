@@ -133,3 +133,4 @@ body::before{content:"";position:fixed;top:0;left:0;right:0;height:env(safe-area
 .noel nav,.noel .daynav,.noel .months,.noel .curbtn{--acc:#b3202e}
 .noel nav .plus{box-shadow:0 4px 12px rgba(179,32,46,.4)}
 .noel nav{border-top-color:transparent}.noel nav::before{content:"";position:absolute;left:0;right:0;top:-4px;height:4px;background:repeating-linear-gradient(-45deg,#b3202e 0 6px,#fff 6px 12px);box-shadow:0 0 0 .5px #e3c3c6}
+.step{display:flex;align-items:center;justify-content:center;gap:18px;margin:14px 0}.step b{min-width:120px;text-align:center;font-size:20px}.step button{width:48px;height:48px;padding:0;font-size:24px}
