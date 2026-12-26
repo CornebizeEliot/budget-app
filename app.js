@@ -2,7 +2,7 @@ import { createClient } from './vendor/supabase.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { compute, ymd, monthKey, parse, pad, activeOn, monthAvailable } from './calc.js';
 
-const VERSION = 'v34';
+const VERSION = 'v35';
 const fromReset = /type=recovery/.test(location.hash), badLink = /error(_code)?=/.test(location.hash);   // retour du lien « mot de passe oublié »
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY);
 const $app = document.getElementById('app');
@@ -118,7 +118,7 @@ async function ensureMonth(month) {
     ]);
     if (a.error || b.error) return;
     // Même identifiant pour une même ligne copiée : deux appareils ouverts en même temps ne créent pas de doublon.
-    // Une charge en pause garde sa date de retour tant qu'elle n'est pas atteinte.
+    // Une ligne en pause garde sa date de retour tant qu'elle n'est pas atteinte.
     const copy = rows => Promise.all(rows.map(async r => ({ ...r, id: await stableId(r.id + '|' + month), month, starts_on: r.starts_on > month ? r.starts_on : null })));
     const put = async (tbl, rows) => sb.from(tbl).upsert(await copy(rows), { onConflict: 'id', ignoreDuplicates: true }).select('id');
     // Tout ou rien : si les charges ne passent pas, on retire les revenus copiés et on réessaiera au prochain lancement.
@@ -510,6 +510,7 @@ function viewHome() {
 function viewFixed() {
   const c = calc();
   const next = shiftMonth(S.month, 1), away = r => r.starts_on >= next;      // en pause tout le mois affiché
+  const here = list => list.filter(r => S.month === thisMonth() || !away(r));   // un mois passé ne montre pas les lignes en pause
   const period = r => away(r) ? `en pause, revient le ${longDate(r.starts_on)}` : r.ends_on ? `jusqu'au ${dayLabel(addDaysStr(r.ends_on, -1))}` : r.starts_on ? `depuis le ${dayLabel(r.starts_on)}` : '';
   const days = Array.from({ length: c.nDays }, (_, i) => addDaysStr(S.month, i));
   const counted = r => +r.amount * days.filter(d => activeOn(r, d)).length / c.nDays;      // part du mois où la ligne s'applique
@@ -526,9 +527,9 @@ function viewFixed() {
     ${c.saveMonth > 0.004 ? `<div class="row"><div class="t"><small>Épargne auto (${Math.round(c.pctDay * 100)} %)</small></div><div class="a">−${eur(c.saveMonth)}</div></div>` : ''}
     <div class="row" style="border:0"><div class="t"><b>Budget du mois</b><small>${eur(c.daily)} / jour en ce moment</small></div><div class="a"><b>${eur(c.budget)}</b></div></div>
   </div>
-  <h2>Revenus</h2><div class="card">${rows(S.income, 'income')}
+  <h2>Revenus</h2><div class="card">${rows(here(S.income), 'income')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addincome">+ Revenu</button></div></div>
-  <h2>Charges fixes</h2><div class="card">${rows(S.fixed.filter(r => S.month === thisMonth() || !away(r)), 'fixed_expenses')}
+  <h2>Charges fixes</h2><div class="card">${rows(here(S.fixed), 'fixed_expenses')}
     <div class="btns" style="margin-top:10px"><button class="sec" data-act="addfixed">+ Charge</button></div></div>
 `;
 }
@@ -731,9 +732,10 @@ async function exportData() {
   const [inc, fix, exp, ext, mov] = res.map(r => r.data);
   const n = v => (v == null ? '' : String(+v).replace('.', ',')), fr = d => (d ? d.split('-').reverse().join('/') : '');
   const per = r => [r.starts_on && 'à partir du ' + fr(r.starts_on), r.ends_on && "jusqu'au " + fr(addDaysStr(r.ends_on, -1))].filter(Boolean).join(' ');
+  const real = r => !(r.starts_on >= shiftMonth(r.month, 1));    // une ligne en pause ne compte pas ce mois-là
   const rows = [
-    ...inc.map(r => [r.month, 'Revenu', r.label, '', '', n(r.amount), '', '', '', per(r)]),
-    ...fix.filter(r => !(r.starts_on >= shiftMonth(r.month, 1))).map(r => [r.month, 'Charge fixe', r.label, '', '', n(-r.amount), '', '', '', per(r)]),
+    ...inc.filter(real).map(r => [r.month, 'Revenu', r.label, '', '', n(r.amount), '', '', '', per(r)]),
+    ...fix.filter(real).map(r => [r.month, 'Charge fixe', r.label, '', '', n(-r.amount), '', '', '', per(r)]),
     ...exp.map(r => [r.spent_on, r.off_budget ? 'Dépense hors budget' : 'Dépense', r.label, catOf(r).n, r.store, n(-r.amount), n(r.original_amount), r.original_currency, r.bank, '']),
     ...ext.map(r => [r.received_on, "Rentrée d'argent", r.label, '', '', n(r.amount), '', '', '', +r.saved ? `en plus : ${n(r.saved)} € mis de côté` : '']),
     ...mov.map(r => [r.moved_on, r.amount > 0 ? 'Épargne ajoutée' : 'Épargne retirée', r.label, '', '', n(r.amount), '', '', r.bank, '']),
@@ -1338,11 +1340,11 @@ const plusMonths = (s, n) => { const d = parse(s), last = new Date(d.getFullYear
 const isPaused = r => S.month === thisMonth() && r.starts_on > ymd(new Date());
 
 function lineForm(tbl, row = {}) {
-  const isFixed = tbl === 'fixed_expenses', paused = isFixed && row.id && isPaused(row);
+  const isFixed = tbl === 'fixed_expenses', paused = row.id && isPaused(row);
   const el = sheet(`<h3>${row.id ? 'Modifier' : isFixed ? 'Nouvelle charge / facture' : 'Nouveau revenu'}</h3>
     <label>Nom</label><input id="l-label" value="${esc(row.label || '')}" placeholder="${isFixed ? 'ex : Internet, Assurance' : 'ex : Job, Aide'}">
     <label>Montant (€)</label><input id="l-amount" type="text" class="amt" inputmode="decimal" autocomplete="off" enterkeyhint="done" placeholder="0,00" value="${esc(row.amount ?? '')}"><p class="note" id="l-amount-eq" style="margin:-4px 0 8px"></p>
-    ${paused ? `<p class="note" style="margin:4px 0 10px">Pas comptée pour l'instant. Elle revient le ${longDate(row.starts_on)}.</p><button type="button" class="sec" data-a="resume" style="width:100%;margin-bottom:6px">Reprendre dès aujourd'hui</button>`
+    ${paused ? `<p class="note" style="margin:4px 0 10px">${isFixed ? 'Pas comptée' : 'Pas compté'} pour l'instant. ${isFixed ? 'Elle' : 'Il'} revient le ${longDate(row.starts_on)}.</p><button type="button" class="sec" data-a="resume" style="width:100%;margin-bottom:6px">Reprendre dès aujourd'hui</button>`
       : dateField('l-from', row.id ? defaultFrom() : S.month, row.id ? 'Nouveau montant à partir du' : 'À partir du')}
     ${isFixed && !row.id ? `<button class="sec" data-a="photo" style="width:100%;margin-bottom:10px">${ico('camera', 20)} Photographier la facture (lit le montant)</button><p class="note" id="l-ph"></p>` : ''}
     ${row.id ? delBtn : ''}
@@ -1376,7 +1378,7 @@ function lineForm(tbl, row = {}) {
     if (e.target === el || a === 'cancel') { input.onchange = null; return closeSheet(); }
     if (a === 'photo') { input.onchange = onFile; return input.click(); }
     if (a === 'del') { input.onchange = null; return deleteLine(tbl, row); }
-    if (a === 'resume') { e.target.disabled = true; const err = await resumeLine(row); if (err) { e.target.disabled = false; return toast(netMsg(err)); } closeSheet(); toast('De nouveau comptée'); return refresh(); }
+    if (a === 'resume') { e.target.disabled = true; const err = await resumeLine(tbl, row); if (err) { e.target.disabled = false; return toast(netMsg(err)); } closeSheet(); toast(isFixed ? 'De nouveau comptée' : 'De nouveau compté'); return refresh(); }
     if (a !== 'save') return;
     input.onchange = null;
     const label = document.getElementById('l-label').value.trim();
@@ -1403,22 +1405,22 @@ function lineForm(tbl, row = {}) {
 }
 
 const netMsg = err => isNet(err.message) ? "Pas de connexion : rien n'a été changé" : 'Erreur : ' + err.message;
-// Pause d'une charge : la ligne s'arrête à « from », une ligne identique attend jusqu'à « back ».
-async function pauseLine(row, from, back) {
-  const t = sb.from('fixed_expenses');
+// Pause d'une charge ou d'un revenu : la ligne s'arrête à « from », une ligne identique attend jusqu'à « back ».
+async function pauseLine(tbl, row, from, back) {
+  const t = sb.from(tbl);
   if (from <= (row.starts_on || S.month)) return (await t.update({ starts_on: back }).eq('id', row.id)).error;
-  // La ligne qui reviendra est créée d'abord : si la suite échoue, la charge n'est jamais perdue.
+  // La ligne qui reviendra est créée d'abord : si la suite échoue, rien n'est perdu.
   const id = await stableId(row.id + '|pause');
   const ins = await t.upsert({ id, label: row.label, amount: row.amount, month: S.month, starts_on: back }, { onConflict: 'id' });
   if (ins.error) return ins.error;
-  const end = await sb.from('fixed_expenses').update({ ends_on: from }).eq('id', row.id);
-  if (end.error) await sb.from('fixed_expenses').delete().eq('id', id);
+  const end = await sb.from(tbl).update({ ends_on: from }).eq('id', row.id);
+  if (end.error) await sb.from(tbl).delete().eq('id', id);
   return end.error;
 }
-async function resumeLine(row) {
-  const today = ymd(new Date()), t = () => sb.from('fixed_expenses');
+async function resumeLine(tbl, row) {
+  const today = ymd(new Date()), t = () => sb.from(tbl);
   let old = null;                                               // la ligne d'avant la pause, si elle court encore
-  for (const x of S.fixed) if (x.ends_on >= today && await stableId(x.id + '|pause') === row.id) old = x;
+  for (const x of tbl === 'income' ? S.income : S.fixed) if (x.ends_on >= today && await stableId(x.id + '|pause') === row.id) old = x;
   if (old && old.label === row.label && +old.amount === +row.amount) {
     const del = await t().delete().eq('id', row.id);
     if (del.error) return del.error;
@@ -1431,7 +1433,7 @@ async function resumeLine(row) {
 
 function deleteLine(tbl, row) {
   const own = row.starts_on || S.month, next = shiftMonth(S.month, 1), paused = isPaused(row);
-  const canPause = tbl === 'fixed_expenses' && S.month === thisMonth() && !row.ends_on;
+  const it = tbl === 'income' ? 'Il' : 'Elle', canPause = S.month === thisMonth() && !row.ends_on;
   let mode = canPause ? 'pause' : 'end', n = 1;
   const el = sheet(`<h3>Supprimer « ${esc(row.label)} »</h3>
     ${canPause ? `<div class="seg" role="group" aria-label="Durée"><button type="button" data-m="pause">Quelques mois</button><button type="button" data-m="end">Définitivement</button></div>
@@ -1447,7 +1449,7 @@ function deleteLine(tbl, row) {
     const p = mode === 'pause';
     el.querySelectorAll('[data-m]').forEach(b => { b.classList.toggle('on', b.dataset.m === mode); b.setAttribute('aria-pressed', b.dataset.m === mode); });
     if ($('d-step')) { $('d-step').style.display = p ? '' : 'none'; $('d-n').textContent = `${n} mois${paused ? ' de plus' : ''}`; el.querySelector('[data-n="-1"]').disabled = n < 2; el.querySelector('[data-n="1"]').disabled = n > 23; }
-    $('d-info').textContent = p ? `Elle revient toute seule le ${longDate(back())}.` : canPause ? `Elle ne reviendra pas.${paused ? '' : ' Les jours déjà passés ne changent pas.'}` : '';
+    $('d-info').textContent = p ? `${it} revient tout${it === 'Il' ? '' : 'e'} seul${it === 'Il' ? '' : 'e'} le ${longDate(back())}.` : canPause ? `${it} ne reviendra pas.${paused ? '' : ' Les jours déjà passés ne changent pas.'}` : '';
     el.querySelector('[data-a=ok]').textContent = p ? 'Mettre en pause' : 'Supprimer';
   };
   $('d-from')?.addEventListener('change', draw); draw();
@@ -1459,7 +1461,7 @@ function deleteLine(tbl, row) {
     if (a !== 'ok') return;
     e.target.disabled = true;
     const day = start(), to = back(), whole = paused || day <= own;
-    const error = mode === 'pause' ? await pauseLine(row, day, to)
+    const error = mode === 'pause' ? await pauseLine(tbl, row, day, to)
       : (whole ? await sb.from(tbl).delete().eq('id', row.id)
         : await sb.from(tbl).update({ ends_on: row.ends_on && row.ends_on < day ? row.ends_on : day }).eq('id', row.id)).error;
     if (error) { e.target.disabled = false; return toast(netMsg(error)); }
